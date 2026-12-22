@@ -10,6 +10,12 @@ of the target version.
 
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-22
+
+What was reviewed, filed, found or left unanswered is now said precisely: a verification covers
+the text that was read, every note filed gets a receipt, a PDF is searched and cited page by
+page, and a search without an answer can become a question to the team.
+
 Upgrading from 1.18.0 applies migrations `0038` and `0039`. Back up first. REST and MCP clients
 written for 1.18 keep working. When they verify a page or correct a note without the
 `base_sha` they read, they get a warning (`X-Deprecated` header, `Warning:` line in MCP): 2.0
@@ -1445,7 +1451,8 @@ First public release.
   basis by one person. The REST API, MCP tools and configuration may still change.
 - See [Known limitations](README.md#known-limitations) in the README.
 
-[Unreleased]: https://github.com/synaptane/synaptane/compare/v1.18.0...HEAD
+[Unreleased]: https://github.com/synaptane/synaptane/compare/v1.19.0...HEAD
+[1.19.0]: https://github.com/synaptane/synaptane/compare/v1.18.0...v1.19.0
 [1.18.0]: https://github.com/synaptane/synaptane/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/synaptane/synaptane/compare/v1.16.1...v1.17.0
 [1.16.1]: https://github.com/synaptane/synaptane/compare/v1.16.0...v1.16.1
