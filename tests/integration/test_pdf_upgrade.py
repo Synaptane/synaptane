@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from synaptane.storage.db import Database
 from synaptane.storage.models import EmbeddingChunk, Space
 from tests.integration.conftest import token_for
 from tests.integration.test_extraction_bounds import manifest, put, run
+from tests.integration.test_interface_languages import set_locale
 from tests.integration.test_mcp import Live, live, mcp_calls  # noqa: F401 (fixture)
 from tests.integration.test_scoped_search_pdf import commit
 from tests.integration.test_semantic import ConceptEmbedder, enable, index
@@ -182,6 +184,30 @@ def test_a_blank_page_is_not_a_gap(
     login(client, "alice")
     html = client.get("/o/acme/infra/p/guide.pdf").text
     assert "Pages vides\N{NO-BREAK SPACE}: 1" in html and "Reprendre l’extraction" not in html
+    assert "Texte disponible pour 1 page sur 2 du PDF" in html
+
+
+def test_the_coverage_of_a_one_page_scan_is_in_the_singular(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: TestClient,
+    db: Session,
+    database: Database,
+    ctx: Workspace,
+    wiki: Wiki,
+) -> None:
+    fake_tesseract(tmp_path, monkeypatch, f"print({SENTENCE!r})")
+    put(db, database, ctx, wiki, "scan.pdf", blank_pdf(90))
+    run(ctx, wiki)
+    login(client, "alice")
+    french = client.get("/o/acme/infra/p/scan.pdf").text
+    assert "Texte disponible pour 1 page sur 1 du PDF<" in french
+    assert "1 page lue par OCR" in french
+    assert "Texte disponible pour 1 page sur 1 du PDF<" in client.get("/search?q=billing").text
+    set_locale(db, "alice", "en")
+    english = client.get("/o/acme/infra/p/scan.pdf").text
+    assert "Text available for 1 of 1 PDF page<" in english
+    assert re.search(r"OCR on 1 page\s", english)
 
 
 def test_a_missing_page_keeps_the_total_and_the_advice(
