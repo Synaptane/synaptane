@@ -42,16 +42,21 @@ from synaptane.ai import embeddings
 from synaptane.ai.base import AIError
 from synaptane.ai.embeddings import Embedder, EmbeddingConfig, prefixes
 from synaptane.core import markdown
-from synaptane.core.errors import invalid, not_found, unavailable
+from synaptane.core.errors import SynaptaneError, invalid, not_found, unavailable
 from synaptane.services import Actor, activity, freshness, reports, semantic, spaces
 from synaptane.services.activity import LastEdit
+from synaptane.services.content import content_path
+from synaptane.services.extraction import INCOMPLETE_PDFS, pdf_index, read_json
 from synaptane.services.freshness import Freshness
 from synaptane.services.inbox import CONTENT_DIR
+from synaptane.services.pdf_index import MAX_SEARCH_BYTES
 from synaptane.services.workspace import Workspace
 from synaptane.storage.models import Space
 
 log = logging.getLogger("synaptane.search")
+HISTORY_LIMIT = 2000
 MAX_HITS_PER_SPACE = 60  # files read for snippets, per space
+MAX_RESULTS = 100  # whatever the limit asked for: what paging can reach
 SNIPPET_LINES_PER_FILE = 10
 SNIPPETS_PER_HIT = 3
 CONTEXT = 2
@@ -78,6 +83,8 @@ class Snippet:
     text: str
     before: list[str] = field(default_factory=list)
     after: list[str] = field(default_factory=list)
+    pdf_page: int | None = None
+    origin: str | None = None
 
 
 @dataclass
@@ -98,6 +105,15 @@ class Hit:
     freshness: Freshness | None = None  # Markdown page: verified, due for review…
     edit: LastEdit | None = None  # last change: when, who, person or AI
     reported: int = 0  # open reports that the page is outdated (services.reports)
+    coverage: dict[str, object] | None = None
+
+    @property
+    def pdf_page(self) -> int | None:
+        return self.snippets[0].pdf_page if self.snippets else None
+
+    @property
+    def pdf_suffix(self) -> str:
+        return f"?pdf_page={self.pdf_page}" if self.pdf_page else ""
 
     @property
     def verified(self) -> bool:
@@ -114,7 +130,7 @@ class Hit:
     @property
     def fragment(self) -> str:
         """The "#anchor" to append to the page address; empty outside a section."""
-        return f"#{quote(self.anchor)}" if self.anchor else ""
+        return f"#{quote(self.anchor)}" if self.anchor else self.pdf_suffix
 
 
 @dataclass(frozen=True)
@@ -345,7 +361,13 @@ _SLOT_WAIT = 10  # seconds: beyond that, "try again" rather than an endless queu
 
 def _ripgrep(args: list[str], *, timeout: float = RG_TIMEOUT) -> bytes:
     """Runs ripgrep; empty output if the timeout is exceeded (search remains usable)."""
-    command = [shutil.which("rg") or "rg", "--hidden", "--no-ignore", "--max-filesize=10M", *args]
+    command = [
+        shutil.which("rg") or "rg",
+        "--hidden",
+        "--no-ignore",
+        f"--max-filesize={MAX_SEARCH_BYTES}",
+        *args,
+    ]
     try:
         return subprocess.run(command, capture_output=True, timeout=timeout).stdout
     except subprocess.TimeoutExpired:
@@ -606,7 +628,10 @@ class _Roots:
         self.clone = ws.clone_path(space.id)
         self.content = str(self.clone / CONTENT_DIR) + "/"
         self.extract = str(ws.extract_path(space.id)) + "/"
-        self.paths = [r.rstrip("/") for r in (self.content, self.extract) if Path(r).is_dir()]
+        # Keep page coordinates and the extraction journal out of the scan.
+        self.paths = [
+            r.rstrip("/") for r in (self.content, self.extract + CONTENT_DIR) if Path(r).is_dir()
+        ]
         self.states: dict[str, freshness.Freshness] = {}  # verified or due-for-review pages
         self.edits: dict[str, LastEdit] = {}  # last change of each file
 
@@ -800,7 +825,7 @@ def search_space(ws: Workspace, space: Space, query: Query) -> list[Hit]:
     Every file is ranked (counted by ripgrep); only the best ones are read for snippets. The
     cost hardly depends on the size of the space any more.
     """
-    ranked = _rank_space(ws, space, query)
+    ranked = _rank_space(ws, space, query, semantic.Scope())
     if ranked is None:
         return []
     roots, candidates = ranked
@@ -808,7 +833,7 @@ def search_space(ws: Workspace, space: Space, query: Query) -> list[Hit]:
 
 
 def _rank_space(
-    ws: Workspace, space: Space, query: Query
+    ws: Workspace, space: Space, query: Query, scope: semantic.Scope
 ) -> tuple["_Roots", list[_Candidate]] | None:
     """First pass: all the files of a space ranked, without snippets."""
     roots = _Roots(ws, space)
@@ -820,6 +845,8 @@ def _rank_space(
         found, stats = _candidates(roots, query)
     finally:
         _SLOTS.release()
+    if scope.folder or scope.changed is not None:
+        found = {p: entry for p, entry in found.items() if scope.includes(p)}
     _measure(roots, found.values(), stats)
     states = roots.states = freshness.space_states(ws, space)
     roots.edits = activity.last_edits(ws, space)
@@ -845,6 +872,23 @@ def _hits(space: Space, roots: "_Roots", query: Query, best: list[_Candidate]) -
     for entry in best:
         title = _title(roots.clone, entry.path)
         snippets = _snippets(query, _FileMatches(entry.path, entry.extracted, entry.lines))
+        coverage = None
+        if entry.path.lower().endswith(".pdf") and (
+            pdf := pdf_index(Path(roots.extract), f"{CONTENT_DIR}/{entry.path}")
+        ):
+            coverage = pdf.coverage()
+            for snippet in snippets:
+                if page := pdf.at_line(snippet.line):
+                    snippet.pdf_page = page.number
+                    snippet.origin = page.origin
+            # The web excerpt and the brief cite one specific page. Do not mix neighbouring
+            # pages into that paragraph; MCP and REST still expose each numbered snippet.
+            if snippets and snippets[0].pdf_page:
+                entry.lines = {
+                    line: value
+                    for line, value in entry.lines.items()
+                    if (part := pdf.at_line(line)) and part.number == snippets[0].pdf_page
+                }
         section = None
         front = 0  # front matter: never in the excerpt (one first line read at most)
         if _is_markdown(entry.path) and not entry.extracted and entry.lines:
@@ -862,6 +906,7 @@ def _hits(space: Space, roots: "_Roots", query: Query, best: list[_Candidate]) -
                 score=_final_score(query, entry, title),
                 snippets=snippets,
                 extracted=entry.extracted,
+                coverage=coverage,
                 passage=_passage(entry, snippets, front),
                 anchor=section.anchor if section else "",
                 section=section.text if section else "",
@@ -895,23 +940,35 @@ def _semantic_lists(
     query: Query,
     ws: Workspace,
     embedder: Embedder,
-) -> dict[UUID, list[semantic.SemanticHit]]:
-    """Pages close in meaning, for the spaces where embeddings are on.
+    scopes: dict[UUID, semantic.Scope],
+    incomplete: set[str],
+) -> dict[UUID, tuple[list[semantic.SemanticHit], semantic.SemanticHit | None]]:
+    """Pages close in meaning (see `semantic.nearest`), for the spaces where embeddings are on.
 
     The question is embedded once per configuration (organization)."""
     by_config: dict[EmbeddingConfig, list[Space]] = {}
     for space in spaces_:
+        if scopes[space.id].changed == frozenset():
+            continue
         config = semantic.config_for(session, ws.box, space)
         if config is not None:
             by_config.setdefault(config, []).append(space)
-    results: dict[UUID, list[semantic.SemanticHit]] = {}
+    results: dict[UUID, tuple[list[semantic.SemanticHit], semantic.SemanticHit | None]] = {}
     for config, members in by_config.items():
         try:
             [vector] = embedder(config, [prefixes(config.model)[0] + query.text])
         except AIError:
+            incomplete.add("semantic")
             continue  # word search remains available
         for space in members:
-            results[space.id] = semantic.nearest(session, space.id, config.model, vector)
+            results[space.id] = semantic.nearest(
+                session,
+                space.id,
+                config.model,
+                vector,
+                scope=scopes[space.id],
+                gap=MEANING_ONLY_GAP,
+            )
     return results
 
 
@@ -959,6 +1016,16 @@ def _meaning(
         else:
             excerpt = " ".join(found.text.split())[:300]
             section = _named_section(clone, found.path, found.heading)
+            snippet = Snippet(0, excerpt, [found.heading], [])
+            coverage = None
+            if found.path.lower().endswith(".pdf") and (
+                pdf := pdf_index(ws.extract_path(space.id), f"{CONTENT_DIR}/{found.path}")
+            ):
+                coverage = pdf.coverage()
+                number = found.heading.rpartition(" › page ")[2]
+                if number.isdecimal() and (page := pdf.page(int(number))):
+                    snippet.pdf_page = page.number
+                    snippet.origin = page.origin
             hit = by_path[found.path] = Hit(
                 org=space.organization.slug,
                 space=space.slug,
@@ -966,7 +1033,9 @@ def _meaning(
                 path=found.path,
                 title=_title(clone, found.path),
                 score=0.0,
-                snippets=[Snippet(0, excerpt, [found.heading], [])],
+                snippets=[snippet],
+                extracted=coverage is not None,
+                coverage=coverage,
                 match="meaning",
                 passage=[readable(excerpt, _is_markdown(found.path))],
                 anchor=section.anchor if section else "",
@@ -989,11 +1058,17 @@ def search(
     limit: int = 20,
     mode: str = "auto",
     embedder: Embedder | None = None,
+    folder: str = "",
+    since: str | None = None,
+    incomplete: set[str] | None = None,
 ) -> list[Hit]:
     """Searches the readable spaces, optionally restricted to `org/space`.
 
     `mode`: `auto` (words, and meaning where embeddings are on) or `text` (words only). A
-    regular expression is always searched by words."""
+    regular expression is always searched by words.
+
+    `incomplete` receives the reasons why a matching page may be missing from the results,
+    however many are asked for. More results than `limit` is not one: ask for more."""
     query = Query.parse(text, regex)
     visible = spaces.list_all_visible_spaces(session, actor)
     if addresses:
@@ -1009,16 +1084,53 @@ def search(
     reported = {(address[i], path): n for (i, path), n in counts.items()}
     session.commit()  # connection returned to the pool during ripgrep (sometimes seconds)
 
+    if incomplete is None:
+        incomplete = set()
+    scopes = {}
+    for space in visible:
+        changed = None
+        if since:
+            # Git pathspecs are literal, so even names containing "[", "%" or "_" are exact.
+            prefix = content_path(folder)
+            try:
+                repo = ws.local_repository(space)
+            except SynaptaneError:
+                incomplete.add("history")
+                commits = []
+            else:
+                commits = repo.recent(prefix, HISTORY_LIMIT + 1, since=since)
+            if len(commits) > HISTORY_LIMIT:
+                incomplete.add("history")
+            changed = frozenset(
+                path.removeprefix(CONTENT_DIR + "/")
+                for commit in commits[:HISTORY_LIMIT]
+                for path in commit.paths
+            )
+        scopes[space.id] = scope = semantic.Scope(folder, changed)
+        partial = read_json(ws.extract_path(space.id) / INCOMPLETE_PDFS)
+        if isinstance(partial, list) and any(
+            scope.includes(p) for p in partial if isinstance(p, str)
+        ):
+            incomplete.add("pdf")
+
+    limit = max(1, min(limit, MAX_RESULTS))
+    matched: set[tuple[str, str]] = set()  # every candidate found by words, beyond `limit` too
+
     def done(found: list[Hit]) -> list[Hit]:
+        if len(matched.union((hit.address, hit.path) for hit in found)) > MAX_RESULTS:
+            incomplete.add("results")
+        found = found[:limit]
         for hit in found:
             hit.reported = reported.get((hit.address, hit.path), 0)
         return found
 
     # Two **global** passes: all spaces ranked (counts), then snippets for the best results
     # only, whatever the number of spaces.
-    keep = max(min(limit, 100) * 2, 20)
+    keep = max(limit * 2, 20)
     with ThreadPoolExecutor(max_workers=min(8, len(visible) or 1)) as pool:
-        space_ranks = list(pool.map(lambda s: _rank_space(ws, s, query), visible))
+        space_ranks = list(pool.map(lambda s: _rank_space(ws, s, query, scopes[s.id]), visible))
+        if any(f and len(f[1]) > MAX_HITS_PER_SPACE for f in space_ranks):
+            incomplete.add("results")
         scored = [
             (space.id, entry)
             for space, found in zip(visible, space_ranks, strict=True)
@@ -1028,6 +1140,7 @@ def search(
         scored.sort(
             key=lambda item: (-item[1].score, -item[1].modified, str(item[0]), item[1].path)
         )
+        matched.update((address[space_id], entry.path) for space_id, entry in scored)
         chosen: dict[object, list[_Candidate]] = {}
         for space_id, entry in scored[:keep]:
             chosen.setdefault(space_id, []).append(entry)
@@ -1042,12 +1155,14 @@ def search(
     meaning = (
         {}
         if regex or mode == "text"
-        else _semantic_lists(session, visible, query, ws, embedder or embeddings.embed)
+        else _semantic_lists(
+            session, visible, query, ws, embedder or embeddings.embed, scopes, incomplete
+        )
     )
     if not meaning:
         hits = [hit for space_hits in lexical.values() for hit in space_hits]
         hits.sort(key=lambda h: (-h.score, -h.modified, h.address, h.path))
-        return done(hits[: max(1, min(limit, 100))])
+        return done(hits)
     # RRF fusion: **global** lexical rank (word scores compare across spaces), then the
     # contribution of meaning added where it exists. A page is never penalized because its
     # space has embeddings.
@@ -1063,10 +1178,20 @@ def search(
         if space.id not in meaning:
             continue
         floor = semantic.meaning_floor(session, space.org_id)
-        for extra, hit in _meaning(space, space_hits, meaning[space.id], ws, floor):
+        close, left_out = meaning[space.id]
+        matches = _meaning(space, space_hits, close, ws, floor)
+        # As close as the pages suggested, but not one of them and not found by words either.
+        others = close[MEANING_ONLY_MAX:] + ([left_out] if left_out else [])
+        if matches and any(
+            other.similarity >= close[0].similarity - MEANING_ONLY_GAP
+            and (space.address, other.path) not in matched
+            for other in others
+        ):
+            incomplete.add("semantic")
+        for extra, hit in matches:
             key = (hit.address, hit.path)
             fused[key] = (fused.get(key, (0.0, hit))[0] + extra, hit)
     ranked = sorted(
         fused.values(), key=lambda item: (-item[0], -item[1].score, item[1].address, item[1].path)
     )
-    return done([hit for _, hit in ranked[: max(1, min(limit, 100))]])
+    return done([hit for _, hit in ranked])

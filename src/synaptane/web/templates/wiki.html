@@ -204,9 +204,36 @@
   {% elif file.kind == 'image' %}
     <div class="image-stage"><img class="wiki-image" src="{{ raw_url(file.path) }}" alt="{{ file.name }}"></div>
   {% elif file.kind == 'pdf' %}
+    {% set pdf_url = raw_url(file.path) ~ ("#page=" ~ pdf_page if pdf_page else "") %}
+    <div class="notice">
+      {% if pdf_coverage %}
+        <strong>{{ _("Text available for {read} of {total} PDF pages", read=pdf_coverage.read, total=pdf_coverage.total) }}</strong>
+        · {{ _("OCR on {n} pages", n=pdf_coverage.ocr) }}
+        {% if pdf_coverage.word_search is defined and not pdf_coverage.word_search %}
+        <p>{{ _("Extracted text exceeds 10 MiB. Word search only matches the file name.") }}</p>
+        {% endif %}
+        {% if pdf_coverage.blank %}· {{ _("Blank pages: {n}", n=pdf_coverage.blank) }}{% endif %}
+        {% if pdf_coverage.missing %}
+        <p>{{ _("Pages without indexed text: {pages}", pages=pdf_coverage.missing) }}
+        {% if pdf_coverage.unreadable %}· {{ _("Unreadable pages: {n}", n=pdf_coverage.unreadable) }}{% endif %}</p>
+        {% endif %}
+      {% elif pdf_too_large %}
+        {{ _("PDF larger than 64 MB. Text extraction is unavailable.") }}
+      {% elif extracted is not none %}
+        {{ _("Text available for this PDF. Its pages have not been counted yet.") }}
+      {% else %}
+        {{ _("PDF text is not available yet. Extraction is pending or failed.") }}
+      {% endif %}
+      {% if contribute and not pdf_too_large and (not pdf_coverage or pdf_coverage.missing) %}
+      <form method="post" action="{{ home }}/-/pdf/resume">
+        {{ csrf_field() }}<input type="hidden" name="path" value="{{ file.path }}"><input type="hidden" name="sha" value="{{ file.sha }}">
+        <button class="button button-small" type="submit">{{ _("Resume PDF extraction") }}</button>
+      </form>
+      {% endif %}
+    </div>
     {# Phones show an empty frame (or only the first page): a link to the browser's reader. #}
-    <p class="doc-open"><a class="button" href="{{ raw_url(file.path) }}" target="_blank" rel="noopener">{{ icon('file', 15) }}{{ _("Open the PDF") }}</a></p>
-    <iframe class="doc-frame" src="{{ raw_url(file.path) }}" title="{{ file.name }}"></iframe>
+    <p class="doc-open"><a class="button" href="{{ pdf_url }}" target="_blank" rel="noopener">{{ icon('file', 15) }}{{ _("Open the PDF") }}</a></p>
+    <iframe class="doc-frame" src="{{ pdf_url }}" title="{{ file.name }}"></iframe>
   {% else %}
     <div class="notice"><p>{{ _("No preview for this file type.") }} <a href="{{ raw_url(file.path) }}?download=1">{{ _("Download") }}</a> ({{ file.size|filesize }})</p></div>
   {% endif %}

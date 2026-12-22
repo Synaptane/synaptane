@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import ARRAY, Text, any_, cast, delete, or_, select
 from sqlalchemy.orm import Session
 
 from synaptane.ai import embeddings
@@ -33,7 +33,7 @@ from synaptane.core.security import SecretBox
 from synaptane.git.repo import PathRefused, Repository, safe_path
 from synaptane.services import Actor, audit, budget, jobs
 from synaptane.services.content import kind_of
-from synaptane.services.extraction import read_json, write_json
+from synaptane.services.extraction import pdf_index, read_json, write_json
 from synaptane.services.inbox import CONTENT_DIR
 from synaptane.services.secrets import (
     CUSTOM_URL_REFUSED,
@@ -270,8 +270,14 @@ def split_plain(text: str, title: str) -> list[Piece]:
 # --- Index ------------------------------------------------------------------------------------
 
 
+def _document(version: str) -> str:
+    """Git hash of an indexed version (see `_sources`)."""
+    return version.partition(":")[0]
+
+
 def _sources(ws: Workspace, space_id: UUID, repo: Repository) -> dict[str, str]:
-    """Indexable files: path (relative to content/) → Git hash."""
+    """Indexable files: path (relative to content/) → version, that is the Git hash. For a PDF,
+    the digest of its text follows: resuming its extraction changes the text, not the file."""
     found = {}
     for blob in repo.files(CONTENT_DIR):
         relative = blob.path[len(CONTENT_DIR) + 1 :]
@@ -286,7 +292,12 @@ def _sources(ws: Workspace, space_id: UUID, repo: Repository) -> dict[str, str]:
                 continue
         elif kind == "binary" and blob.size > 2_000_000:
             continue
-        found[relative] = blob.sha
+        pdf = pdf_index(ws.extract_path(space_id), blob.path, blob.sha) if kind == "pdf" else None
+        # A PDF whose text is still the one of 1.18 keeps its vectors: nothing to pay again.
+        if pdf and not pdf.unpaged:
+            found[relative] = f"{blob.sha[:40]}:{pdf.digest[:23]}"  # 64 characters
+        else:
+            found[relative] = blob.sha
     return found
 
 
@@ -295,7 +306,17 @@ def _pieces(ws: Workspace, space_id: UUID, repo: Repository, path: str) -> list[
     kind = kind_of(full)
     if kind in ("pdf", "office", "image"):
         text = (ws.extracted_text(space_id, full) or "")[:MAX_CHARS_PER_FILE]
-        return split_plain(text, path.rsplit("/", 1)[-1])
+        name = path.rsplit("/", 1)[-1]
+        if kind == "pdf" and (pdf := pdf_index(ws.extract_path(space_id), full)):
+            return [
+                piece
+                for page in pdf.pages
+                if page.start < len(text)
+                for piece in split_plain(
+                    text[page.start : page.end], f"{name} › page {page.number}"
+                )
+            ]
+        return split_plain(text, name)
     data = repo.blob(full) or b""
     if b"\0" in data[:8192]:
         return []
@@ -334,12 +355,16 @@ def index_space(
             for p, (sha, model) in indexed.items()
             if p not in sources or sha != sources[p] or model != config.model
         ]
-        if stale:
-            session.execute(
-                delete(EmbeddingChunk).where(
-                    EmbeddingChunk.space_id == space_id, EmbeddingChunk.path.in_(stale)
-                )
-            )
+        # Same document, text completed since: its vectors serve until the new ones are there.
+        completed = {
+            p
+            for p in stale
+            if p in sources
+            and indexed[p][1] == config.model
+            and _document(indexed[p][0]) == _document(sources[p])
+        }
+        if gone := [p for p in stale if p not in completed]:
+            _forget(session, space_id, gone)
     fresh = {p: (sha, config.model) for p, (sha, _) in indexed.items() if p not in stale}
     memo = ws.extract_path(space_id) / NO_PIECES
     known = _no_pieces(memo)
@@ -349,7 +374,16 @@ def index_space(
     ]
     prefix = prefixes(config.model)[1]
 
+    vectorised = 0
+
+    def empty_now(path: str) -> None:
+        empty[path] = sources[path]
+        if path in completed:
+            with database.session() as session:
+                _forget(session, space_id, [path])
+
     def store(files: list[tuple[str, list[Piece]]], vectors: list[list[float]]) -> None:
+        nonlocal vectorised
         rows, position = [], 0
         for path, pieces in files:
             for n, piece in enumerate(pieces):
@@ -367,7 +401,10 @@ def index_space(
                 )
                 position += 1
         with database.session() as session:
+            if replaced := [path for path, _ in files if path in completed]:
+                _forget(session, space_id, replaced)
             session.add_all(rows)
+        vectorised += len(files)
 
     def texts(files: list[tuple[str, list[Piece]]]) -> list[str]:
         return [f"{prefix}{p.heading}\n\n{p.text}" for _, pieces in files for p in pieces]
@@ -389,15 +426,13 @@ def index_space(
                 log.warning("Embeddings: %s skipped (%s)", single[0], error)
 
     batch: list[tuple[str, list[Piece]]] = []
-    vectorised = 0
     try:
         for path in todo:
             pieces = _pieces(ws, space_id, repo, path)
             if pieces:
                 batch.append((path, pieces))
-                vectorised += 1
             else:
-                empty[path] = sources[path]
+                empty_now(path)
             if sum(len(p) for _, p in batch) >= EMBED_BATCH:
                 flush(batch)
                 batch = []
@@ -409,6 +444,14 @@ def index_space(
         if tally.tokens:
             _count_cost(database, ws, space_id, config, tally)
     return vectorised, len([p for p in stale if p not in sources])
+
+
+def _forget(session: Session, space_id: UUID, paths: list[str]) -> None:
+    session.execute(
+        delete(EmbeddingChunk).where(
+            EmbeddingChunk.space_id == space_id, EmbeddingChunk.path.in_(paths)
+        )
+    )
 
 
 def _count_cost(
@@ -454,19 +497,55 @@ class SemanticHit:
     similarity: float
 
 
+@dataclass(frozen=True)
+class Scope:
+    """Same path/date predicate in ripgrep and pgvector, before either ranking cutoff."""
+
+    folder: str = ""
+    changed: frozenset[str] | None = None
+
+    def includes(self, path: str) -> bool:
+        return (not self.folder or path == self.folder or path.startswith(self.folder + "/")) and (
+            self.changed is None or path in self.changed
+        )
+
+
 def nearest(
-    session: Session, space_id: UUID, model: str, vector: list[float], limit: int = 20
-) -> list[SemanticHit]:
-    """Closest pages (best chunk of each page), from closest to least close."""
+    session: Session,
+    space_id: UUID,
+    model: str,
+    vector: list[float],
+    limit: int = 20,
+    *,
+    scope: Scope = Scope(),
+    gap: float = 0.0,
+) -> tuple[list[SemanticHit], SemanticHit | None]:
+    """Closest pages (best chunk of each page), from closest to least close, then the closest
+    page left out when it is within `gap` of the first one."""
     distance = EmbeddingChunk.embedding.cosine_distance(vector)
-    rows = session.execute(
-        select(EmbeddingChunk.path, EmbeddingChunk.heading, EmbeddingChunk.text, distance)
-        .where(EmbeddingChunk.space_id == space_id, EmbeddingChunk.model == model)
-        .order_by(distance)
-        .limit(SEARCH_CHUNKS)
+    path = EmbeddingChunk.path
+    query = select(path, EmbeddingChunk.heading, EmbeddingChunk.text, distance).where(
+        EmbeddingChunk.space_id == space_id, EmbeddingChunk.model == model
     )
+    if scope.folder:
+        query = query.where(
+            or_(path == scope.folder, path.startswith(scope.folder + "/", autoescape=True))
+        )
+    if scope.changed is not None:
+        # Even a single import can touch more files than PostgreSQL permits bind variables.
+        query = query.where(path == any_(cast(list(scope.changed), ARRAY(Text))))
+    rows = session.execute(
+        query.order_by(distance, path, EmbeddingChunk.chunk).limit(SEARCH_CHUNKS)
+    ).all()
     best: dict[str, SemanticHit] = {}
-    for path, heading, text, value in rows:
-        if path not in best:
-            best[path] = SemanticHit(path, heading, text, 1.0 - float(value))
-    return list(best.values())[:limit]
+    for name, heading, text, value in rows:
+        if name not in best:
+            best[name] = SemanticHit(name, heading, text, 1.0 - float(value))
+    pages = list(best.values())
+    if len(pages) > limit:
+        return pages[:limit], pages[limit]
+    if len(rows) < SEARCH_CHUNKS or 1.0 - float(rows[-1][3]) < pages[0].similarity - gap:
+        return pages, None
+    # Long documents can fill the chunks read: is another page as close?
+    row = session.execute(query.where(path.not_in(best)).order_by(distance).limit(1)).first()
+    return pages, SemanticHit(row[0], row[1], row[2], 1.0 - float(row[3])) if row else None

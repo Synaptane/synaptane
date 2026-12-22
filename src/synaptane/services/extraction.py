@@ -2,8 +2,8 @@
 
 The cache lives outside the repository, under `extract_dir/<space_id>/`: one `<path>.txt` file
 per source, and `manifest.json`, which gives for each path the processed Git digest and its
-outcome (`ok`, `empty`, `failed`). The update is incremental; `synaptane reindex` empties the
-cache to redo everything, failures included.
+outcome (`ok`, `partial`, `empty`, `failed`). The update is incremental; `synaptane reindex` empties
+the cache to redo everything, failures included.
 
 The reading itself happens in a bounded child process (`synaptane.extract`): a booby-trapped
 document makes that file fail, not the worker. And so that a crash nonetheless (worker stopped
@@ -18,15 +18,16 @@ import logging
 import os
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from synaptane.extract import ExtractionFailed, run_isolated
+from synaptane.extract import ExtractionFailed, Result, run_isolated
 from synaptane.git.repo import Blob, PathRefused, Repository, safe_path
 from synaptane.services.content import kind_of
 from synaptane.services.inbox import CONTENT_DIR
+from synaptane.services.pdf_index import PdfIndex, assemble, sidecar
 from synaptane.services.workspace import Workspace
 
 log = logging.getLogger("synaptane.extraction")
@@ -36,6 +37,8 @@ MANIFEST = "manifest.json"
 JOURNAL = "manifest.journal"  # JSON lines appended between two rewrites of the manifest
 MAX_ATTEMPTS = 2  # a file interrupted twice (crash, stop) is not retried
 
+PARTIAL = "partial"
+INCOMPLETE_PDFS = "incomplete-pdfs.json"
 OK, EMPTY, FAILED, INTERRUPTED = "ok", "empty", "failed", "interrupted"
 
 
@@ -104,7 +107,7 @@ def _entry(value: object) -> Entry | None:
     attempts = value.get("attempts", 0)
     return Entry(
         value["sha"],
-        status if status in (OK, EMPTY, FAILED, INTERRUPTED) else FAILED,
+        status if status in (OK, PARTIAL, EMPTY, FAILED, INTERRUPTED) else FAILED,
         str(value.get("error", "")),
         attempts if isinstance(attempts, int) else MAX_ATTEMPTS,
     )
@@ -214,28 +217,36 @@ def extract_text(path: str, data: bytes, ws: Workspace) -> str | None:
     kind = kind_of(path, data)
     if kind not in ("pdf", "office", "image"):
         return None
+    return _run(path, data, ws).text
+
+
+def _run(path: str, data: bytes, ws: Workspace, requested: tuple[int, ...] = ()) -> Result:
     result = run_isolated(
-        kind,
+        kind_of(path, data),
         Path(path).suffix.lower(),
         data,
         languages=ws.ocr_languages,
         ocr_images=ws.ocr_images,
+        requested=requested,
     )
     for note in result.notes:
         log.info("Extraction of %s: %s", path, note)
-    return result.text
+    return result
 
 
 def _target(cache: Path, path: str) -> Path:
     return cache / f"{path}.txt"
 
 
-def _candidates(repo: Repository) -> dict[str, Blob]:
+def _candidates(repo: Repository, oversized: list[str]) -> dict[str, Blob]:
     """Files to extract. A refused path (booby-trapped Git tree, `..` entry) is logged and
     ignored: it must neither escape the cache nor stop indexing."""
     found = {}
     for blob in repo.files(CONTENT_DIR):
-        if kind_of(blob.path) not in ("pdf", "office", "image") or blob.size > MAX_SOURCE:
+        kind = kind_of(blob.path)
+        if kind == "pdf" and blob.size > MAX_SOURCE and _safe(blob.path):
+            oversized.append(blob.path.removeprefix(CONTENT_DIR + "/"))
+        if kind not in ("pdf", "office", "image") or blob.size > MAX_SOURCE:
             continue
         if not _safe(blob.path):
             log.warning("Indexing: path refused in the repository, ignored: %r", blob.path)
@@ -244,57 +255,163 @@ def _candidates(repo: Repository) -> dict[str, Blob]:
     return found
 
 
+def pdf_index(cache: Path, path: str, sha: str | None = None) -> PdfIndex | None:
+    """The PDF index for a repository path (including content/)."""
+    return PdfIndex.load(read_json(sidecar(cache, path)), sha)
+
+
+def pdf_text(
+    ws: Workspace, space_id: UUID, path: str, sha: str
+) -> tuple[str | None, PdfIndex | None]:
+    """Text of a PDF (path relative to content/) and its page index, both of the version `sha`.
+
+    A PDF read before the page index existed (1.18) has a text and no index until the worker
+    counts its pages: the text is served, with an unknown coverage."""
+    full = f"{CONTENT_DIR}/{path}"
+    cache = ws.extract_path(space_id)
+    text = ws.extracted_text(space_id, full)
+    if sidecar(cache, full).exists():
+        index = pdf_index(cache, full, sha)
+        if index is None or (index.read and not index.matches(text or "")):
+            return None, None  # the text of another version, or being replaced
+        return text, index
+    entry = Manifest(cache).get(full) if text is not None else None
+    current = entry is not None and entry.sha == sha and entry.status == OK
+    return (text if current else None), None
+
+
+def request_pdf(cache: Path, path: str, sha: str) -> None:
+    """One marker per file and version. Multiple requests can share a queued index job."""
+    write_json(sidecar(cache, path).with_suffix(".resume"), sha)
+
+
 def update_index(ws: Workspace, space_id: UUID, repo: Repository) -> tuple[int, int]:
     """Updates the cache. Returns (files processed, files removed)."""
     cache = ws.extract_path(space_id)
     cache.mkdir(parents=True, exist_ok=True)
     manifest = Manifest(cache)
-    candidates = _candidates(repo)
+    oversized: list[str] = []
+    candidates = _candidates(repo, oversized)
     extracted = removed = 0
     for path in list(manifest.entries):
         if path not in candidates:
             _target(cache, path).unlink(missing_ok=True)
+            sidecar(cache, path).unlink(missing_ok=True)
+            sidecar(cache, path).with_suffix(".resume").unlink(missing_ok=True)
             manifest.remove(path)
             removed += 1
     for path, blob in candidates.items():
         previous = manifest.get(path)
-        if previous is not None and previous.settled(blob.sha):
-            continue
-        attempts = previous.attempts if previous and previous.sha == blob.sha else 0
-        # Recorded before reading: if the worker dies meanwhile, it does not start over endlessly.
-        manifest.set(
-            path,
-            Entry(blob.sha, INTERRUPTED, "interrupted while reading", attempts + 1),
+        pdf = kind_of(path) == "pdf"
+        resume = False
+        if pdf:
+            marker = sidecar(cache, path).with_suffix(".resume")
+            if marker.exists():
+                resume = read_json(marker) == blob.sha
+                marker.unlink(missing_ok=True)
+        # Upgrade a pre-pagination cache lazily. Preserve the retry limit for bad files.
+        uncounted = (
+            pdf
+            and previous is not None
+            and previous.status in (OK, EMPTY, PARTIAL)
+            and previous.attempts < MAX_ATTEMPTS
+            and not sidecar(cache, path).exists()
         )
-        status, error, text = _extract(ws, repo, path)
-        target = _target(cache, path)
-        if text:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8")
-        else:
-            target.unlink(missing_ok=True)
-        manifest.set(path, Entry(blob.sha, status, error))
+        if previous is not None and previous.settled(blob.sha) and not resume and not uncounted:
+            continue
+        _process(ws, repo, manifest, blob, previous, resume)
         extracted += 1
     manifest.save()
+    partial = [
+        path.removeprefix(CONTENT_DIR + "/")
+        for path, e in manifest.entries.items()
+        if e.status not in (OK, EMPTY) and kind_of(path) == "pdf"
+    ]
+    write_json(cache / INCOMPLETE_PDFS, partial + oversized)
     return extracted, removed
 
 
-def _extract(ws: Workspace, repo: Repository, path: str) -> tuple[str, str, str | None]:
-    """(outcome, reason for the failure, text) for a file."""
+def _process(
+    ws: Workspace,
+    repo: Repository,
+    manifest: Manifest,
+    blob: Blob,
+    previous: Entry | None,
+    resume: bool,
+) -> None:
+    cache, path = manifest.cache, blob.path
+    target = _target(cache, path)
+    prior = pdf_index(cache, path, blob.sha) if resume else None
+    if prior and not prior.partial:
+        return
+    same = previous if previous and previous.sha == blob.sha else None
+    attempts = same.attempts if same else 0
+    # The text of 1.18 is right, only its pages are unknown: it stays available meanwhile, and
+    # if they cannot be counted.
+    counting = (
+        kind_of(path) == "pdf"
+        and same is not None
+        and same.status == OK
+        and target.is_file()
+        and not sidecar(cache, path).exists()
+    )
+    # Recorded before reading: if the worker dies meanwhile, it does not start over endlessly.
+    if counting:
+        manifest.set(path, Entry(blob.sha, OK, attempts=attempts + 1))
+    else:
+        manifest.set(path, Entry(blob.sha, INTERRUPTED, "interrupted while reading", attempts + 1))
+    try:
+        if prior:
+            old = target.read_text(encoding="utf-8") if prior.read else ""
+            result = _extract(ws, repo, path, prior.next_batch())
+        else:
+            old = ""
+            result = _extract(ws, repo, path)
+        text = result.text
+        index = None
+        if result.total_pages:
+            index, text = assemble(blob.sha, result, prior, old)
+            if counting and text.split() == target.read_text(encoding="utf-8").split():
+                index = replace(index, unpaged=True)
+        status = OK if text and text.strip() else EMPTY
+        if index and (index.partial or index.exceeds_limit):
+            status = PARTIAL
+    except Exception as error:  # noqa: BLE001 — one unreadable file cannot block the others
+        log.warning("Extraction failed for %s: %s", path, error)
+        message = str(error)[:500] or type(error).__name__
+        if prior:
+            # A failed retry must not invalidate previously searchable pages.
+            manifest.set(path, Entry(blob.sha, PARTIAL, message))
+            return
+        if counting:
+            manifest.set(path, Entry(blob.sha, OK, message, MAX_ATTEMPTS))
+            return
+        target.unlink(missing_ok=True)
+        sidecar(cache, path).unlink(missing_ok=True)
+        manifest.set(path, Entry(blob.sha, FAILED, message))
+        return
+    if text and text.strip():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            "w", dir=target.parent, encoding="utf-8", delete_on_close=False
+        ) as tmp:
+            tmp.write(text)
+            tmp.close()
+            os.replace(tmp.name, target)
+    else:
+        target.unlink(missing_ok=True)
+    if index:
+        write_json(sidecar(cache, path), index.dump())
+    # A PDF without any page has no index: not to be counted again on every indexing.
+    done = kind_of(path) == "pdf" and index is None
+    manifest.set(path, Entry(blob.sha, status, attempts=MAX_ATTEMPTS if done else 0))
+
+
+def _extract(ws: Workspace, repo: Repository, path: str, requested: tuple[int, ...] = ()) -> Result:
     data = repo.blob(path)
     if data is None:
-        return EMPTY, "", None
-    try:
-        text = extract_text(path, data, ws)
-    except ExtractionFailed as error:
-        log.warning("Extraction failed for %s: %s", path, error)
-        return FAILED, str(error)[:500], None
-    except Exception as error:  # noqa: BLE001 — an unreadable file does not block the others
-        log.warning("Extraction failed for %s: %s", path, error)
-        return FAILED, str(error)[:500] or type(error).__name__, None
-    if text and text.strip():
-        return OK, "", text
-    return EMPTY, "", None
+        raise ExtractionFailed("file no longer available")
+    return _run(path, data, ws, requested)
 
 
 def clear_index(ws: Workspace, space_id: UUID) -> None:

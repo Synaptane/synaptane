@@ -234,6 +234,8 @@ up as a `change` item in the inbox, computed from the Git history.
 
 `GET /api/v1/search?q=…&spaces=acme/infra&spaces=perso/notes&regex=false&limit=20&mode=auto`
 
+Optional `path` and `since` scope the search by folder and date. See [search limits and PDF citations](../guide/retrieval.md) for `X-Search-Incomplete`, `pdf_coverage` and `pdf_page`. The header appears only when a larger `limit` would not be enough to reach every matching page.
+
 Search covers all readable spaces if `spaces` is absent. Each result gives `space`, `path`,
 `title`, `score`, `match` (`text`: by words, `meaning`: by meaning, `both`), `extracted` (found
 in extracted text), `verified` and `stale` (page verified and up to date, or due for review),

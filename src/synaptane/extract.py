@@ -72,6 +72,10 @@ class Budget:
     ocr_pages: int = MAX_OCR_PAGES
     notes: list[str] = field(default_factory=list)
     deadline: float = field(init=False)
+    requested: tuple[int, ...] = ()
+    total_pages: int = 0
+    # Page number (one based), origin or reason for omission, length in normalized text.
+    pdf_pages: list[tuple[int, str, int]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.deadline = time.monotonic() + self.timeout
@@ -123,38 +127,66 @@ def extract_pdf(data: bytes, languages: str, budget: Budget | None = None) -> st
     document = pdfium.PdfDocument(data)
     pages: list[str] = []
     try:
-        count = len(document)
-        if count > MAX_PDF_PAGES:
+        count = budget.total_pages = len(document)
+        if count > MAX_PDF_PAGES and not budget.requested:
             budget.note(f"{count} pages: only the first {MAX_PDF_PAGES} are read")
+        numbers = budget.requested or range(1, min(count, MAX_PDF_PAGES) + 1)
         with tempfile.TemporaryDirectory(prefix="synaptane-ocr-") as scratch:
-            for index in range(min(count, MAX_PDF_PAGES)):
-                page = document[index]
+            for number in numbers[:MAX_PDF_PAGES]:
+                if not 1 <= number <= count:
+                    continue
                 try:
-                    text = page.get_textpage().get_text_range().strip()
-                    if len(text) < NATIVE_TEXT and ocr:
-                        text = _ocr_page(page, index, Path(scratch), languages, budget) or text
-                finally:
-                    page.close()
+                    page = document[number - 1]
+                    try:
+                        text = page.get_textpage().get_text_range().strip()
+                        origin = "text" if text else "unreadable"
+                        deferred = ocr and (budget.ocr_pages <= 0 or budget.remaining() <= 1)
+                        scan = None
+                        if len(text) < NATIVE_TEXT and ocr:
+                            scan = _ocr_page(page, number - 1, Path(scratch), languages, budget)
+                        if scan:
+                            text, origin = scan, "ocr"
+                        elif text:
+                            pass
+                        elif scan == "" or ((deferred or not ocr) and _is_empty(page)):
+                            origin = "blank"  # nothing to read: not a gap in the text
+                        elif deferred:
+                            origin = "deferred"
+                    finally:
+                        page.close()
+                except (pdfium.PdfiumError, RuntimeError, ValueError, OSError) as exc:
+                    budget.note(f"page {number}: {_short(exc)}")
+                    text, origin = "", "unreadable"
+                # Use the same newline convention as Path.read_text and ripgrep.
+                text = text.replace("\r\n", "\n").replace("\r", "\n")
+                budget.pdf_pages.append((number, origin, len(text)))
                 pages.append(text)
     finally:
         document.close()
     return "\n\n".join(pages)
 
 
-def _ocr_page(page: object, index: int, scratch: Path, languages: str, budget: Budget) -> str:
-    """OCR of a page, or "" if the budget is spent or the page does not survive it: an
-    unreadable page does not lose the text of the others."""
+def _is_empty(page: object) -> bool:
+    """A page without any object: no text, no image, no drawing (the back of a sheet)."""
+    return next(iter(page.get_objects(max_depth=1)), None) is None  # type: ignore[attr-defined]
+
+
+def _ocr_page(
+    page: object, index: int, scratch: Path, languages: str, budget: Budget
+) -> str | None:
+    """OCR of a page: "" if it was read and carries no text, None if it was not read (budget
+    spent, or the page does not survive it: it does not lose the text of the others)."""
     if budget.ocr_pages <= 0:
         budget.note(f"OCR limited to the first {MAX_OCR_PAGES} pages without text")
-        return ""
+        return None
     if budget.remaining() <= 1:
         budget.note(f"OCR stopped: {budget.timeout:g} s timeout reached")
-        return ""
+        return None
     budget.ocr_pages -= 1
     width, height = page.get_size()  # type: ignore[attr-defined]
     scale = page_scale(width, height)
     if scale <= 0:
-        return ""
+        return None
     target = scratch / f"page-{index}.png"
     try:
         bitmap = page.render(scale=scale, grayscale=True)  # type: ignore[attr-defined]
@@ -163,7 +195,7 @@ def _ocr_page(page: object, index: int, scratch: Path, languages: str, budget: B
         return ocr_image_file(target, languages, min(OCR_TIMEOUT, budget.remaining())).strip()
     except (RuntimeError, OSError, MemoryError, subprocess.TimeoutExpired) as error:
         budget.note(f"page {index + 1}: OCR failed ({_short(error)})")
-        return ""
+        return None
     finally:
         target.unlink(missing_ok=True)
 
@@ -434,6 +466,8 @@ def extract_direct(
 class Result:
     text: str | None  # None: this file type has no text (or OCR is disabled)
     notes: tuple[str, ...] = ()
+    total_pages: int = 0
+    pdf_pages: tuple[tuple[int, str, int], ...] = ()
 
 
 def _child_env() -> dict[str, str]:
@@ -462,6 +496,7 @@ def run_isolated(
     ocr_images: bool,
     timeout: int = EXTRACT_TIMEOUT,
     memory: int = MEMORY_LIMIT,
+    requested: tuple[int, ...] = (),
 ) -> Result:
     """Read a document in a bounded child process. Raise `ExtractionFailed` on failure,
     never leaving the child (or an orphaned Tesseract) running behind."""
@@ -479,6 +514,7 @@ def run_isolated(
             f"--languages={languages}",
             f"--timeout={timeout}",
             f"--memory={memory}",
+            "--pages=" + ",".join(map(str, requested[:MAX_PDF_PAGES])),
             *(["--ocr-images"] if ocr_images else []),
             str(source),
             str(output),
@@ -510,7 +546,10 @@ def run_isolated(
             raise ExtractionFailed(f"unreadable result ({_short(error)})") from None
     text = payload.get("text")
     return Result(
-        text if isinstance(text, str) else None, tuple(str(n) for n in payload.get("notes", []))
+        text if isinstance(text, str) else None,
+        tuple(str(n) for n in payload.get("notes", [])),
+        int(payload.get("total_pages", 0)),
+        tuple((int(n), str(origin), int(size)) for n, origin, size in payload.get("pages", [])),
     )
 
 
@@ -559,12 +598,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--languages", default="fra+eng")
     parser.add_argument("--ocr-images", action="store_true")
     parser.add_argument("--timeout", type=int, default=EXTRACT_TIMEOUT)
+    parser.add_argument("--pages", default="")
     parser.add_argument("--memory", type=int, default=MEMORY_LIMIT)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args(argv)
     _limit(args.memory, args.timeout)
-    budget = Budget(args.timeout)
+    budget = Budget(args.timeout, requested=tuple(int(n) for n in args.pages.split(",") if n))
     try:
         text = extract_direct(
             args.kind,
@@ -583,7 +623,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{type(error).__name__}: {_short(error)}", file=sys.stderr)
         return FAILURE_EXIT
     args.output.write_text(
-        json.dumps({"text": text, "notes": budget.notes}, ensure_ascii=False),
+        json.dumps(
+            {
+                "text": text,
+                "notes": budget.notes,
+                "total_pages": budget.total_pages,
+                "pages": budget.pdf_pages,
+            },
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
     return 0
