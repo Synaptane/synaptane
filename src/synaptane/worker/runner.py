@@ -383,6 +383,10 @@ class Worker:
             self.report_agents()
         except Exception:  # noqa: BLE001 — a missed report must not stop the worker
             log.warning("State of the agents container not recorded", exc_info=True)
+        from synaptane.services import embedding_budget
+
+        with self.database.session() as session:
+            embedding_budget.resume(session)
         self.schedule_polls()
         # One clock for both: otherwise the tidy-up's time could pass between the two calls,
         # and the plain schedule would take the tidy-up of a night not planned yet (out of

@@ -322,8 +322,8 @@ The services a space's routines may read over HTTP ([External sources](../admin/
 
 | Method and path | Right | Purpose |
 |---|---|---|
-| `GET /organizations/{org}/embeddings` | admin | Embeddings provider, or `null`: `provider`, `model`, `base_url`, `has_key`, `meaning_min_similarity` |
-| `PUT /organizations/{org}/embeddings` | admin | `{"provider": "openai", "model": …, "api_key": …, "meaning_min_similarity": 0.55}` (similarity floor, `null` by default; dropped when the model changes) |
+| `GET /organizations/{org}/embeddings` | admin | Embeddings provider, or `null`: `provider`, `model`, `base_url`, `has_key`, `meaning_min_similarity`, `monthly_budget`, `price_per_million` |
+| `PUT /organizations/{org}/embeddings` | admin | `{"provider": "openai", "model": …, "api_key": …, "meaning_min_similarity": 0.55, "monthly_budget": 5, "price_per_million": 0.02}` (similarity floor, `null` by default; dropped when the model changes). `price_per_million` sent: kept as is, whatever the model; absent: the saved price is kept if the provider and the model stay the same, dropped otherwise |
 | `PUT …/spaces/{space}/semantic` | admin | `{"enabled": true}`: enables the space's index; returns the `files` and `chunks` indexed |
 
 ## SSO sign-in (super admin)

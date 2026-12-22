@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from synaptane.ai import embeddings, pricing
 from synaptane.ai.embeddings import EmbeddingConfig
 from synaptane.core.errors import ErrorCode, SynaptaneError
-from synaptane.services import ai_settings, budget, deposits, semantic, tidy
+from synaptane.services import ai_settings, budget, deposits, embedding_budget, semantic, tidy
 from synaptane.services.workspace import Workspace
 from synaptane.storage.db import Database
 from synaptane.storage.models import AuditEvent, Job, Space, TidyRun
@@ -465,7 +465,7 @@ def test_indexing_counts_in_the_monthly_budget(
     db.commit()
     semantic.index_space(database, ctx, wiki.infra.id, repo, config, partial(billed, tally=None))
     local = EmbeddingConfig("ollama", "bge-m3")
-    assert budget.record_embeddings(db, wiki.infra, local.provider, local.model, 10, False) is None
+    assert embedding_budget.rate_of(local.provider, local.model, None) is None
     db.expire_all()
     events = select(AuditEvent).where(AuditEvent.action == budget.EMBEDDING_COST)
     assert len(db.scalars(events).all()) == 1

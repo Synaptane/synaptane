@@ -1111,12 +1111,29 @@ Organization page → **Artificial intelligence**, "Cost and budget" section (or
   with restricted access are left out, so that they do not raise this price for every unknown
   model. It is therefore not a ceiling: a restricted model priced higher (`gpt-6-cyber`, $20 /
   $100) must have its price entered.
-- **Semantic indexing** counts toward the month's spending: tokens reported by the provider, or
-  overestimated (one token per three characters) when it does not report them, at the public
-  prices of the OpenAI, Gemini, Mistral and Voyage AI models (for a model it does not know, the
-  highest price of its provider; Voyage AI's free tokens are not deducted). Ollama and
-  OpenAI-compatible APIs are not counted, nor is the vectorization of search queries. Indexing
-  is not stopped by the budget.
+- **Semantic search.** Organization settings offer an optional monthly limit shared by
+  indexing, queries and connection tests. The overall AI budget also applies. The monthly
+  breakdown shows indexing, queries, tidy-up and routines per space. A shared query counts
+  once per organization, against the first space searched. Metering never stores query text.
+- Paid calls reserve a conservative estimate before sending data and reconcile it with
+  reported tokens, or an estimate if unavailable. An explicit price per million tokens
+  overrides the built-in table. Unknown models from OpenAI, Gemini, Mistral and Voyage AI
+  use the highest price of that provider. Ollama and keyless compatible endpoints are
+  assumed free unless a price is supplied.
+- **A compatible endpoint with an API key has no known price.** Until you enter it, its calls
+  are counted in no budget and the organization's AI budget does not stop them, as in 1.18.
+  **Organization page → Semantic search** shows a warning. A semantic search limit is
+  refused without a price.
+- **A price belongs to one model.** If you change the provider, the model or the API address
+  and leave the price as displayed, the page saves nothing yet: it empties the price and asks
+  for the new one. Enter it, even if it is the same, or leave it empty to use the built-in
+  table. The address counts because two hosts rarely bill the same open model at the same
+  price.
+- When funds run low, text search remains available. The index keeps completed files.
+  Indexing retries after a competing reservation, at the start of the next UTC month or
+  when the budget changes. A single document above the entire limit needs a higher limit or
+  smaller documents. Estimates and other AI work already in progress can cause the final
+  invoice to differ.
 - **Usage limits**: **Tidy now** allows 5 manual runs per person and per space over 24 hours
   (20 for an organization admin); scheduled and as-you-go runs are not affected. An account
   drops at most 120 notes per hour into inboxes, across all spaces and interfaces (web, REST,

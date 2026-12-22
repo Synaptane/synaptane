@@ -124,26 +124,6 @@ def spent(session: Session, org_id: UUID, now: datetime | None = None) -> Decima
     return total + Decimal(embedded or 0)
 
 
-def record_embeddings(
-    session: Session, space: Space, provider: str, model: str, tokens: int, estimated: bool
-) -> Decimal | None:
-    """Counts the cost of a semantic indexing in the month's budget (if known)."""
-    amount = pricing.embedding_cost(provider, model, tokens)
-    if amount is None:
-        return None
-    audit(
-        session,
-        None,
-        EMBEDDING_COST,
-        space=space,
-        model=model,
-        tokens=tokens,
-        estimated=estimated,
-        cost=amount,
-    )
-    return amount
-
-
 def spending(session: Session, org_id: UUID, model: str = "") -> Spending:
     row = session.get(OrgAISettings, org_id)
     price = (

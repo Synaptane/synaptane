@@ -412,6 +412,8 @@ def tidy_undo_pages(
 
 
 class EmbeddingsOut(BaseModel):
+    monthly_budget: Decimal | None = None
+    price_per_million: Decimal | None = None
     provider: str
     model: str
     base_url: str
@@ -420,6 +422,8 @@ class EmbeddingsOut(BaseModel):
 
 
 class EmbeddingsIn(BaseModel):
+    monthly_budget: Decimal | None = Field(default=None, gt=0, decimal_places=2)
+    price_per_million: Decimal | None = Field(default=None, gt=0, decimal_places=6)
     provider: str
     model: str = ""
     base_url: str = ""
@@ -458,9 +462,18 @@ def put_embeddings(
     org: str, body: EmbeddingsIn, session: DbSession, actor: CurrentActor, box: Box
 ) -> EmbeddingsOut:
     found = organizations.get_organization(session, actor, org)
-    return EmbeddingsOut(
-        **vars(semantic.configure(session, actor, box, found, **body.model_dump()))
-    )
+    values = body.model_dump()
+    old = semantic.view(session, actor, box, found)
+    if old:
+        if "monthly_budget" not in body.model_fields_set:
+            values["monthly_budget"] = old.monthly_budget
+        if (
+            "price_per_million" not in body.model_fields_set
+            and body.provider == old.provider
+            and semantic.model_of(body.provider, body.model) == old.model
+        ):
+            values["price_per_million"] = old.price_per_million
+    return EmbeddingsOut(**vars(semantic.configure(session, actor, box, found, **values)))
 
 
 @router.put(SPACE + "/semantic", tags=["search"])

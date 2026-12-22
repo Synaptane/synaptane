@@ -12,6 +12,7 @@
 </form>
 {% if error %}<div class="notice notice-error" role="alert">{{ _(error.template, **error.params) }}</div>{% endif %}
 {% if "pdf" in incomplete %}<p class="notice">{{ _("Some PDFs have missing text. Search results may be incomplete.") }}</p>{% endif %}
+{% if incomplete and "budget" in incomplete %}<p role="status" class="notice notice-warning">{{ _("Semantic search paused. Check the monthly budget and embedding price. Text results are still available.") }}</p>{% endif %}
 {% if q and not error and pending %}
 <section class="section-gap">
   <h2 class="section-label">{{ _("Waiting to be tidied") }}</h2>

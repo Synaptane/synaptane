@@ -170,9 +170,10 @@ avant chaque mise à jour.
 - **Coûts.** L'estimation automatique des coûts couvre les principaux modèles d'Anthropic,
   d'OpenAI, de Google Gemini, de Mistral et de DeepSeek (et, pour la recherche sémantique, les
   modèles d'embeddings d'OpenAI, Gemini, Mistral et Voyage AI), au tarif public du fournisseur
-  en dollars compté en euros. Pour les autres modèles, saisissez vous-même le tarif par million
-  de jetons : sans tarif, aucun coût n'est calculé et aucun budget ne peut s'appliquer. La
-  vectorisation des requêtes de recherche n'est pas comptée.
+  en dollars compté en euros. L’indexation et les requêtes payantes partagent le budget IA
+  mensuel et peuvent avoir un [plafond supplémentaire](docs/admin/ai.fr.md). Saisissez le tarif
+  des API compatibles avec clé : sans lui, leurs appels ne sont pas comptés. La recherche
+  textuelle reste disponible pendant une pause.
 - **Plateformes :** Linux sur x86-64 ou arm64, ou WSL2 sous Windows. macOS n'est pas testé.
 - **Langue :** l'interface web, les e-mails, les messages d'erreur de l'API REST et la
   documentation sont en anglais et en français. La ligne de commande, les journaux et les

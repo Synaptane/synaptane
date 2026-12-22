@@ -329,8 +329,8 @@ Les services que les routines d'un espace peuvent lire en HTTP ([Sources extéri
 
 | Méthode et chemin | Droit | Rôle |
 |---|---|---|
-| `GET /organizations/{org}/embeddings` | admin | Fournisseur d'embeddings, ou `null` : `provider`, `model`, `base_url`, `has_key`, `meaning_min_similarity` |
-| `PUT /organizations/{org}/embeddings` | admin | `{"provider": "openai", "model": …, "api_key": …, "meaning_min_similarity": 0.55}` (seuil de similarité, `null` par défaut ; effacé quand le modèle change) |
+| `GET /organizations/{org}/embeddings` | admin | Fournisseur d'embeddings, ou `null` : `provider`, `model`, `base_url`, `has_key`, `meaning_min_similarity`, `monthly_budget`, `price_per_million` |
+| `PUT /organizations/{org}/embeddings` | admin | `{"provider": "openai", "model": …, "api_key": …, "meaning_min_similarity": 0.55, "monthly_budget": 5, "price_per_million": 0.02}` (seuil de similarité, `null` par défaut ; effacé quand le modèle change). `price_per_million` envoyé : conservé tel quel, quel que soit le modèle ; absent : le tarif enregistré est gardé si le fournisseur et le modèle restent les mêmes, effacé sinon |
 | `PUT …/spaces/{space}/semantic` | admin | `{"enabled": true}` : active l'index de l'espace ; renvoie `files` et `chunks` indexés |
 
 ## Connexion SSO (super-admin)
