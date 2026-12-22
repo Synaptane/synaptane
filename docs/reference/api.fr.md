@@ -238,6 +238,8 @@ apparaît comme élément `change` dans l'inbox, calculé depuis l'historique Gi
 
 `GET /api/v1/search?q=…&spaces=acme/infra&spaces=perso/notes&regex=false&limit=20&mode=auto`
 
+Les paramètres facultatifs `path` et `since` ciblent un dossier et une date. Voir les [limites de recherche et citations PDF](../guide/retrieval.fr.md) pour `X-Search-Incomplete`, `pdf_coverage` et `pdf_page`. L'en-tête n'apparaît que si une `limit` plus grande ne suffirait pas à atteindre toutes les pages correspondantes.
+
 La recherche porte sur tous les espaces lisibles si `spaces` est absent. Chaque résultat
 donne `space`, `path`, `title`, `score`, `match` (`text` : par les mots, `meaning` : par le
 sens, `both`), `extracted` (trouvé dans du texte extrait), `verified` et `stale` (page

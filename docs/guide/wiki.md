@@ -79,7 +79,8 @@ meaning.
   screen, where that viewer often stays blank, an **Open the PDF** link above it opens the file
   in the browser's own reader. Its text is extracted page by page; a page without text (a scan) is read by OCR with Tesseract, in the languages set by the
   administrator (French and English by default). Very long documents are read up to 500 pages,
-  and up to 100 scanned pages.
+  including up to 100 scanned pages, per pass. See [Narrow a search and check a PDF
+  citation](retrieval.md) to resume extraction and open a result at the cited page.
 - **Word, PowerPoint, Excel and OpenDocument**: no preview in the browser, a **Download** link.
   Their text is extracted and shown under the link, in **Extracted text (used by search)**:
   the body of a Word document, the text of the slides (not the speaker notes), the text and

@@ -40,14 +40,25 @@ def register(server: MCPServer, kit: Kit) -> None:
         """Best section of each page on a topic, in one call: URL, trust (verified, stale,
         last change, AI), links. To answer; read gives a whole page."""
         with kit.call() as c:
+            incomplete: set[str] = set()
             hits = search_service.search(
-                c.session, c.actor, c.ws, topic, addresses=spaces or [], limit=PAGES
+                c.session,
+                c.actor,
+                c.ws,
+                topic,
+                addresses=spaces or [],
+                limit=PAGES,
+                incomplete=incomplete,
             )
             if not hits:
-                return (
+                advice = (
                     f'Nothing found on "{topic}": try other words (synonyms, the pages\' '
-                    "language) with search, and say that the spaces do not cover it."
+                    "language) with search"
                 )
+                if incomplete:
+                    reasons = ", ".join(sorted(incomplete))
+                    return f"{advice}. Search incomplete ({reasons}): do not infer absence."
+                return f"{advice}, and say that the spaces do not cover it."
             visible = {
                 s.address: s for s in spaces_service.list_all_visible_spaces(c.session, c.actor)
             }
@@ -114,11 +125,15 @@ def _page(
     else:  # PDF, Office document, image: the search excerpts
         body = "\n".join(hit.passage) or "\n".join(s.text for s in hit.snippets)
         section, where = None, "excerpts (extracted text)"
+        if hit.pdf_page:
+            where = f"PDF p. {hit.pdf_page} ({hit.snippets[0].origin})"
     if len(body) > share:
         cut = body[:share].rsplit("\n", 1)[0] or body[:share]
         rest = f'read with section="{section.anchor}"' if section else "read the page"
         body = f"{cut}\n[… {len(body) - len(cut)} more characters: {rest}]"
     trust = []
+    if hit.coverage:
+        trust.append(f"PDF text available for {hit.coverage['read']}/{hit.coverage['total']} pages")
     if hit.reported:
         trust.append(f"reported outdated ×{hit.reported}: say so when citing it")
     if hit.stale:
@@ -130,9 +145,10 @@ def _page(
             f"edited {hit.edit.date[:10]} by {hit.edit.author}"
             + (f" (AI: {hit.edit.origin})" if hit.edit.ai else "")
         )
+    url = kit.web_url(hit.org, hit.space, hit.path, section.anchor if section else "")
     lines = [
         f"## {hit.title} — {hit.address}/{hit.path} ({where})",
-        f"url: {kit.web_url(hit.org, hit.space, hit.path, section.anchor if section else '')}",
+        f"url: {url}{hit.pdf_suffix}",
     ]
     if trust:
         lines.append("trust: " + "; ".join(trust))

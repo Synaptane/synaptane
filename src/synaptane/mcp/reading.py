@@ -41,6 +41,7 @@ from synaptane.services import related as related_service
 from synaptane.services import search as search_service
 from synaptane.services import semantic as semantic_service
 from synaptane.services import spaces as spaces_service
+from synaptane.services.extraction import pdf_text
 from synaptane.services.inbox import CONTENT_DIR
 from synaptane.storage.models import Space
 
@@ -225,7 +226,12 @@ def _reports_header(c: Call, space: Space, path: str) -> str:
 
 def _excerpts(hit: search_service.Hit) -> str:
     """Excerpts of a search result: page content, fenced off as untrusted."""
-    lines = [(f"L{s.line}: " if s.line else "") + s.text.strip() for s in hit.snippets]
+    lines = []
+    for snippet in hit.snippets:
+        label = f"L{snippet.line}: " if snippet.line else ""
+        if snippet.pdf_page:
+            label = f"p. {snippet.pdf_page} ({snippet.origin}): "
+        lines.append(label + snippet.text.strip())
     return quoted("page", "\n".join(lines)) if lines else ""
 
 
@@ -308,6 +314,9 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
             bool, Field(description="true: only the page outline (sections, anchors)")
         ] = False,
         commit: Annotated[str, Field(description="Past version to read (id from history)")] = "",
+        pdf_page: Annotated[
+            int | None, Field(ge=1, description="One PDF page, starting at 1")
+        ] = None,
     ) -> str:
         """Reads a file: Markdown, text, or text extracted from a PDF, Office document or image.
         Header: title, URL, `sha` (to pass to write_page), last change, verification, links.
@@ -342,6 +351,30 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
             if file.kind == "markdown" and text is not None and not commit:
                 header += _verification_header(c, found, file, text)
                 header += _reports_header(c, found, file.path)
+            if pdf_page is not None and (file.kind != "pdf" or commit):
+                raise ToolError("pdf_page only applies to current PDFs.")
+            if file.kind == "pdf" and not commit:
+                text, index = pdf_text(c.ws, found.id, file.path, file.sha)
+                if index is None and text is None:
+                    return header + f"url: {url}\nPDF coverage unknown. Extraction unavailable."
+                if index is None and pdf_page is not None:
+                    raise ToolError(
+                        "The pages of this PDF are not counted yet: read it without pdf_page."
+                    )
+                known = json.dumps(index.coverage(), ensure_ascii=False) if index else "unknown"
+                header += f"pdf_coverage: {known}\n"
+                if index is not None and pdf_page is not None:
+                    if pdf_page > index.total:
+                        raise ToolError(f"This PDF has {index.total} pages.")
+                    part = index.page(pdf_page)
+                    origin = part.origin if part else "pending"
+                    url += f"?pdf_page={pdf_page}"
+                    header += f"pdf_page: {pdf_page} ({origin})\n"
+                    text = (
+                        text[part.start : part.end]
+                        if part and text and part.end > part.start
+                        else None
+                    )
             if text is None:
                 return header + f"url: {url}\n\nNo text available for this file."
             markdown = file.kind == "markdown"
@@ -400,12 +433,13 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
         Office documents, images. Literal: several short queries, with synonyms, in the
         pages' language; where `semantic` is on, also by meaning. JSON `results` (`id` for
         fetch, `url` to the section, `verified`/`stale`, last change, untrusted `excerpts`),
-        `next_offset` if there are more, `pending`: dropped notes not filed yet."""
+        `next_offset` for more, `incomplete`: why pages may be missing even from the next
+        results (narrow the search before concluding absence), `pending`: dropped notes not
+        filed yet."""
         since_iso = since_date(since)
         folder = relative(path).strip("/")
         with kit.call() as c:
-            # Filters applied afterwards: ask the search for the maximum then.
-            filtered = bool(folder or since_iso)
+            incomplete: set[str] = set()
             hits = search_service.search(
                 c.session,
                 c.actor,
@@ -413,25 +447,18 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
                 query,
                 addresses=spaces or [],
                 regex=regex,
-                limit=100 if filtered else min(offset + limit + 1, 100),
+                # The same candidates on every page: the final ranking depends on their number,
+                # and a hit would be lost or repeated from one page to the next.
+                limit=search_service.MAX_RESULTS,
+                folder=folder,
+                since=since_iso,
+                incomplete=incomplete,
                 mode="text" if mode == "text" else "auto",
             )
             # `spaces` is the tool parameter here: the service goes by another name.
             visible = spaces_service.list_all_visible_spaces(c.session, c.actor)
             in_scope = visible
             by_address = {s.address: s for s in visible}
-            if folder:
-                hits = [h for h in hits if h.path == folder or h.path.startswith(folder + "/")]
-            if since_iso:
-                changed: dict[str, set[str]] = {}
-                for address in {h.address for h in hits}:
-                    repo = c.ws.local_repository(by_address[address])
-                    changed[address] = {
-                        files.relative_path(p)
-                        for commit in repo.recent(CONTENT_DIR, 2000, since=since_iso)
-                        for p in commit.paths
-                    }
-                hits = [h for h in hits if h.path in changed.get(h.address, set())]
             window = hits[offset : offset + limit]
             anchors = _section_anchors(c, by_address, window)
             # ChatGPT connector format (search/fetch), also readable by Claude.
@@ -441,7 +468,14 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
                     "title": hit.title,
                     "url": kit.web_url(
                         hit.org, hit.space, hit.path, anchors.get((hit.address, hit.path), "")
+                    )
+                    + hit.pdf_suffix,
+                    **(
+                        {"pdf_page": hit.pdf_page, "origin": hit.snippets[0].origin}
+                        if hit.pdf_page
+                        else {}
                     ),
+                    **({"pdf_coverage": hit.coverage} if hit.coverage else {}),
                     "space": hit.address,
                     "path": hit.path,
                     "score": round(hit.score, 3),
@@ -458,8 +492,11 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
             payload: dict[str, object] = {"results": results, "offset": offset}
             if len(hits) > offset + limit:
                 payload["next_offset"] = offset + limit
-            else:
+            elif not incomplete - {"pdf"}:
+                # Every match is listed. What some PDFs lack is told by `incomplete`.
                 payload["total"] = len(hits)
+            if incomplete:
+                payload["incomplete"] = sorted(incomplete)
             if not regex:  # dropped notes, not filed yet: readable with fetch
                 if wanted := set(spaces or []):
                     in_scope = [s for s in visible if s.address in wanted]
@@ -576,6 +613,11 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
             found = kit.space_of(c, f"{org_slug}/{space_slug}")
             file = files.read_file(c.actor, c.ws, found, path)
             text, extracted = kit.text_of(c, found, file)
+            pdf_fields: dict[str, object] = {}
+            if file.kind == "pdf":
+                text, index = pdf_text(c.ws, found.id, file.path, file.sha)
+                extracted = text is not None
+                pdf_fields["pdf_coverage"] = index.coverage() if index else "unknown"
             body, truncated = (text or "")[:FETCH_LIMIT], len(text or "") > FETCH_LIMIT
             if truncated:
                 body += (
@@ -603,6 +645,7 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
                     "kind": file.kind,
                     "sha": file.sha,
                     "extracted": extracted,
+                    **pdf_fields,
                     "truncated": truncated,
                     **(_fetch_freshness(state) if state is not None else {}),
                     **_edit_fields(activity.last_edits(c.ws, found).get(file.path)),

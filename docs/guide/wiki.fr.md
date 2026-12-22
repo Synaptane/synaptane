@@ -85,7 +85,9 @@ aussi cherchables par le sens.
   au-dessus ouvre le fichier dans le lecteur du navigateur. Son texte est extrait page par
   page ; une page sans texte (un scan) est lue par OCR avec Tesseract, dans les
   langues choisies par l'administrateur (français et anglais par défaut). Les très longs
-  documents sont lus jusqu'à 500 pages, et jusqu'à 100 pages scannées.
+  documents sont lus par lots de 500 pages au maximum, dont 100 pages scannées.
+  Voir [Cibler une recherche et vérifier une citation PDF](retrieval.fr.md) pour reprendre
+  une extraction et ouvrir un résultat à la page citée.
 - **Word, PowerPoint, Excel et OpenDocument** : pas d'aperçu dans le navigateur, un lien
   **Télécharger**. Leur texte est extrait et affiché sous le lien, dans **Texte extrait
   (utilisé par la recherche)** : le corps d'un document Word, le texte des diapositives (pas

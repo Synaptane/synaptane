@@ -39,8 +39,10 @@ from synaptane.services import (
     content,
     deposits,
     email_capture,
+    extraction,
     first_steps,
     freshness,
+    jobs,
     related,
     reports,
     spaces,
@@ -211,7 +213,12 @@ HTML_PAGES = (".html", ".htm")
 
 @router.get("/o/{org_slug}/{space_slug}/p/{path:path}", response_class=HTMLResponse)
 def wiki_page(
-    page: WebPage, org_slug: str, space_slug: str, path: str, source: bool = False
+    page: WebPage,
+    org_slug: str,
+    space_slug: str,
+    path: str,
+    source: bool = False,
+    pdf_page: int = 0,
 ) -> Response:
     actor = page.user_actor()
     space = find_space(page, actor, org_slug, space_slug)
@@ -269,8 +276,15 @@ def wiki_page(
     elif file.kind == "text" and file.text is not None and not html_page:
         rendered = Markup(highlight_file(file.name, file.text))  # noqa: S704 — escaped by Pygments
     extracted = None
+    pdf = None
     if file.kind in ("pdf", "office", "image"):
-        text = ws.extracted_text(space.id, f"{CONTENT_DIR}/{file.path}")
+        if file.kind == "pdf":
+            text, pdf = extraction.pdf_text(ws, space.id, file.path, file.sha)
+            if pdf and 0 < pdf_page <= pdf.total:
+                part = pdf.page(pdf_page)
+                text = text[part.start : part.end] if part and text else None
+        else:
+            text = ws.extracted_text(space.id, f"{CONTENT_DIR}/{file.path}")
         extracted = text[:20000] if text is not None else None
     backlinks = (
         content.backlinks(actor, ws, space, file.path, names) if file.kind == "markdown" else []
@@ -294,6 +308,9 @@ def wiki_page(
         html_page=html_page,
         last_change=last,
         extracted=extracted,
+        pdf_coverage=pdf.coverage() if pdf else None,
+        pdf_page=pdf_page if pdf and 0 < pdf_page <= pdf.total else 0,
+        pdf_too_large=file.size > extraction.MAX_SOURCE,
         backlinks=backlinks,
         verification=_verification(page, actor, space, file, last),
         related_url=related_url,
@@ -302,6 +319,30 @@ def wiki_page(
             if file.kind == "markdown"
             else []
         ),
+    )
+
+
+@router.post("/o/{org_slug}/{space_slug}/-/pdf/resume")
+def wiki_pdf_resume(
+    page: WebPage,
+    org_slug: str,
+    space_slug: str,
+    csrf: Csrf,
+    path: Annotated[str, Form()],
+    sha: Annotated[str, Form()],
+) -> Response:
+    """Request one bounded batch. No change to Git or other PDFs' progress."""
+    actor = page.check_csrf(csrf)
+    space = find_space(page, actor, org_slug, space_slug)
+    _require_contributor(page, actor, space)
+    file = content.read_file(actor, page.workspace, space, path)
+    if file.kind != "pdf" or file.size > extraction.MAX_SOURCE or file.sha != sha:
+        raise invalid("Reload the PDF before retrying extraction.")
+    cache = page.workspace.extract_path(space.id)
+    extraction.request_pdf(cache, f"{CONTENT_DIR}/{file.path}", file.sha)
+    jobs.enqueue(page.db, "index", space.id)
+    return redirect(
+        page_url(space, file.path), page, "PDF extraction queued. Refresh to see progress."
     )
 
 
@@ -1035,6 +1076,7 @@ def highlight_terms(text: str, terms: list[str]) -> Markup:
 def search_page(page: WebPage, q: str = "", space: str = "", regex: bool = False) -> Response:
     actor = page.user_actor()
     hits: list[search_service.Hit] = []
+    incomplete: set[str] = set()
     pending: list[tuple[Space, InboxItem]] = []
     error = None
     terms: list[str] = []
@@ -1052,6 +1094,7 @@ def search_page(page: WebPage, q: str = "", space: str = "", regex: bool = False
                 q,
                 addresses=[space] if space else [],
                 regex=regex,
+                incomplete=incomplete,
                 limit=50,
             )
             terms = [] if regex else list(search_service.Query.parse(q).terms)
@@ -1063,6 +1106,7 @@ def search_page(page: WebPage, q: str = "", space: str = "", regex: bool = False
         selected=space,
         regex=regex,
         hits=hits,
+        incomplete=incomplete,
         pending=pending,
         error=error,
         terms=terms,

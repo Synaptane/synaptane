@@ -6,7 +6,9 @@ are those of the web UI and MCP: a file is not replaced without having been read
 """
 
 import base64
+from datetime import datetime
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -16,6 +18,7 @@ from synaptane.core.errors import ErrorCode, SynaptaneError, conflict, invalid
 from synaptane.core.names import without_email
 from synaptane.services import content, deposits, freshness, related, reports, spaces
 from synaptane.services import search as search_service
+from synaptane.services.extraction import pdf_text
 from synaptane.services.inbox import CONTENT_DIR, InboxItem
 from synaptane.services.workspace import Workspace
 from synaptane.storage.db import Database
@@ -59,6 +62,7 @@ def _freshness(state: freshness.Freshness | None) -> FreshnessOut | None:
 
 
 class FileOut(BaseModel):
+    pdf_coverage: dict[str, object] | None = None
     path: str
     kind: str = Field(description="markdown, text, pdf, image, office or binary")
     sha: str
@@ -141,6 +145,8 @@ class CommitOut(BaseModel):
 
 
 class SnippetOut(BaseModel):
+    pdf_page: int | None = None
+    origin: str | None = None
     line: int
     text: str
     before: list[str]
@@ -148,6 +154,9 @@ class SnippetOut(BaseModel):
 
 
 class HitOut(BaseModel):
+    pdf_page: int | None = None
+    pdf_coverage: dict[str, object] | None = None
+    url: str
     space: str = Field(description="org/space")
     path: str
     title: str
@@ -230,12 +239,17 @@ def read(
     ws = _ws(request)
     file = content.read_file(actor, ws, found, path)
     text = file.text
-    if text is None and file.kind in ("pdf", "office", "image"):
+    coverage = None
+    if file.kind == "pdf":
+        text, index = pdf_text(ws, found.id, file.path, file.sha)
+        coverage = index.coverage() if index else None
+    elif text is None and file.kind in ("office", "image"):
         text = ws.extracted_text(found.id, f"{CONTENT_DIR}/{file.path}")
     state = None
     if file.kind == "markdown" and file.text is not None:
         state = freshness.of_text(file.text, found.review_every or "", freshness.today_for(found))
     return FileOut(
+        pdf_coverage=coverage,
         path=file.path,
         kind=file.kind,
         sha=file.sha,
@@ -500,17 +514,35 @@ def search(
     regex: bool = False,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     mode: Annotated[str, Query(pattern="^(auto|text)$")] = "auto",
+    path: str = "",
+    since: datetime | None = None,
 ) -> list[HitOut]:
     """Pages ranked by relevance. Matching dropped notes not yet tidied are counted in
     `X-Pending-Count` and listed by `GET /search/pending` (the response stays a list, so as
     not to break existing clients)."""
+    incomplete: set[str] = set()
     hits = search_service.search(
-        session, actor, _ws(request), q, addresses=spaces, regex=regex, limit=limit, mode=mode
+        session,
+        actor,
+        _ws(request),
+        q,
+        addresses=spaces,
+        regex=regex,
+        limit=limit,
+        mode=mode,
+        folder=path.strip("/").removeprefix("content/"),
+        since=since.isoformat() if since else None,
+        incomplete=incomplete,
     )
+    if incomplete:
+        response.headers["X-Search-Incomplete"] = ",".join(sorted(incomplete))
     if not regex:
         response.headers["X-Pending-Count"] = str(len(_pending(request, session, actor, q, spaces)))
     return [
         HitOut(
+            pdf_page=h.pdf_page,
+            pdf_coverage=h.coverage,
+            url=f"{_ws(request).public_url}/o/{h.address}/p/{quote(h.path)}{h.fragment}",
             space=h.address,
             path=h.path,
             title=h.title,

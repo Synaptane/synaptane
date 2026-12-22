@@ -208,12 +208,13 @@ def cmd_worker(args: argparse.Namespace) -> int:
 
 
 def cmd_reindex(args: argparse.Namespace) -> int:
-    """Clear the extracted text and request a new sync and indexing of the spaces."""
+    """Clear and rebuild the index, or continue one PDF without clearing anything."""
     from sqlalchemy import select
 
     from synaptane.server import load_secret_box
     from synaptane.services import jobs, semantic
-    from synaptane.services.extraction import clear_index
+    from synaptane.services.content import content_path, kind_of
+    from synaptane.services.extraction import MAX_SOURCE, clear_index, request_pdf
     from synaptane.services.workspace import Workspace
     from synaptane.storage.db import Database
     from synaptane.storage.models import Organization, Space
@@ -223,12 +224,24 @@ def cmd_reindex(args: argparse.Namespace) -> int:
     database = Database(settings.database_url)
     try:
         with database.session() as session:
+            if args.resume_pdf is not None and not args.space:
+                print("--resume-pdf requires --space org/space.", file=sys.stderr)
+                return 1
             query = select(Space).join(Space.organization)
             if args.space:
                 org, _, slug = args.space.partition("/")
                 query = query.where(Organization.slug == org, Space.slug == slug)
             found = list(session.scalars(query))
             for space in found:
+                if args.resume_pdf is not None:
+                    path = content_path(args.resume_pdf)
+                    entry = ws.local_repository(space).blob_entry(path)
+                    if not entry or kind_of(path) != "pdf" or entry[1] > MAX_SOURCE:
+                        print("Expected a PDF up to 64 MB in this space.", file=sys.stderr)
+                        return 1
+                    request_pdf(ws.extract_path(space.id), path, entry[0])
+                    jobs.enqueue(session, "index", space.id)
+                    continue
                 clear_index(ws, space.id)
                 semantic.clear(session, space.id)
                 jobs.enqueue(session, "sync", space.id)
@@ -822,6 +835,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reindex = commands.add_parser("reindex", help="rebuild the search index from Git")
     reindex.add_argument("--space", help="a single space, as org/space")
+    reindex.add_argument(
+        "--resume-pdf",
+        metavar="PATH",
+        help="retry missing pages of one PDF, relative to content/ (requires --space)",
+    )
     reindex.set_defaults(handler=cmd_reindex)
     commands.add_parser("doctor", help="check the installation").set_defaults(handler=cmd_doctor)
     clis = commands.add_parser(
