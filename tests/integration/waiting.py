@@ -12,6 +12,9 @@ import pytest
 import uvicorn
 
 STARTUP_TIMEOUT = 10.0  # seconds
+# The first request also finishes preparing the server: about 60 times longer than the next one.
+# On a CI machine short of CPU, the 5 seconds httpx2 allows by default may not be enough.
+FIRST_REQUEST_TIMEOUT = 30.0
 
 
 def wait_until_started(

@@ -31,7 +31,7 @@ from synaptane.storage.db import Database
 from synaptane.storage.models import Space
 from tests.integration.conftest import PASSWORD, actor_of, make_user, token_for
 from tests.integration.gitutil import Remote
-from tests.integration.waiting import wait_until_started
+from tests.integration.waiting import FIRST_REQUEST_TIMEOUT, wait_until_started
 
 
 @dataclass
@@ -71,6 +71,7 @@ def live(settings: Settings, database: Database, db: Session, tmp_path: Path) ->
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     wait_until_started(server, thread, "MCP")
+    assert httpx2.get(f"{url}/healthz", timeout=FIRST_REQUEST_TIMEOUT).status_code == 200
     yield Live(url, database, ws)
     server.should_exit = True
     thread.join(timeout=10)
