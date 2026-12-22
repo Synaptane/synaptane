@@ -183,20 +183,24 @@ def notify_org(
 
 
 # Instance alerts, for the super admins: what concerns the whole server (its backups).
-INSTANCE_KINDS = ("backup_failed",)
+INSTANCE_KINDS = ("backup_failed", "backup_incomplete")
+# An incomplete archive stays so every night until someone acts: once a week is enough.
+INSTANCE_QUIET = {"backup_incomplete": timedelta(days=7)}
 
 
 def notify_instance(
     session: Session, box: SecretBox, *, kind: str, public_url: str = "", **values: object
 ) -> bool:
     """Notifies the super admins: audit log (shown on `/admin/health`) and email. The same
-    alert is not sent again before `QUIET`. False if notified recently."""
+    alert is not sent again before `QUIET` (`INSTANCE_QUIET` for some). False if notified
+    recently."""
     assert kind in INSTANCE_KINDS
+    quiet = INSTANCE_QUIET.get(kind, QUIET)
     action = f"alert.{kind}"
     _lock(session, action)
     recent = session.scalar(
         select(AuditEvent.id).where(
-            AuditEvent.action == action, AuditEvent.at > datetime.now(UTC) - QUIET
+            AuditEvent.action == action, AuditEvent.at > datetime.now(UTC) - quiet
         )
     )
     if recent is not None:

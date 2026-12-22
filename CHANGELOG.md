@@ -10,6 +10,11 @@ of the target version.
 
 ## [Unreleased]
 
+- Backups with repositories include local Git recovery bundles. Review `BACKUP_RECOVERY`
+  before an upgrade if you intentionally purged history. A renamed, linked or unreadable file
+  in `recuperation/` is left out of the backup and reported (command output, worker log,
+  Administration → Health, alert to the super admins); a restore leaves it in place.
+
 ## [1.18.0] - 2026-11-11
 
 A routine can read an outside service over HTTP: a status page, a ticket tool, another tool's

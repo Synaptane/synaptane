@@ -876,6 +876,11 @@ def _render_git(
         space,
         "git",
         "space-git.html",
+        recovery_bundles=sorted(
+            p.name for p in page.workspace.recovery_path(space.id).glob("*.bundle")
+        )
+        if manage
+        else [],
         credential_kind=git_sync.credential_kind(page.db, page.box, space) if manage else None,
         credential_expires=expires if manage else None,
         credential_expires_label=format_day(expires, page.locale) if manage and expires else "",

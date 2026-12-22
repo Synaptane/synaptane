@@ -56,10 +56,10 @@ def automatic(settings: Settings, tmp_path: Path) -> Settings:
     return settings.model_copy(update={"backup_dir": tmp_path / "backups"})
 
 
-def alerts_of(database: Database) -> list[AuditEvent]:
+def alerts_of(database: Database, kind: str = "backup_failed") -> list[AuditEvent]:
     with database.session() as session:
         found = list(
-            session.scalars(select(AuditEvent).where(AuditEvent.action == "alert.backup_failed"))
+            session.scalars(select(AuditEvent).where(AuditEvent.action == f"alert.{kind}"))
         )
         session.expunge_all()
         return found
@@ -542,7 +542,7 @@ def test_any_failure_alerts_and_is_shown(
         )
         monkeypatch.setattr(offsite, "missing_tools", lambda: [])
         monkeypatch.setattr(
-            backup_schedule, "write_archive", lambda s, f: (f / "synaptane-x-auto.tar.gz", [])
+            backup_schedule, "write_archive", lambda s, f: (f / "synaptane-x-auto.tar.gz", [], [])
         )
 
         def bug(*_: object) -> list[offsite.Outcome]:

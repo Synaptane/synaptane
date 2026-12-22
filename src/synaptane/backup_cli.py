@@ -51,7 +51,7 @@ def _size(count: int) -> str:
 def checklist(settings: Settings, *, probe: bool = True) -> list[Line]:
     """State of every piece of the backups, with what to run for what is missing. `probe`:
     writes, reads back and deletes a test file on each destination."""
-    from synaptane.services import backup_schedule, instance
+    from synaptane.services import backup, backup_schedule, instance
 
     now = datetime.now(UTC)
     lines: list[Line] = []
@@ -98,6 +98,9 @@ def checklist(settings: Settings, *, probe: bool = True) -> list[Line]:
         add(Line(WARNING, "Last verified backup", f"{_local(last)}, late"))
     else:
         add(Line(OK, f"Last verified backup: {_local(last)}"))
+    left_out = backup.left_out_next(settings)
+    if left_out:
+        add(Line(WARNING, "Recovery folder", backup.left_out_warning(left_out)))
     lines += _offsite_lines(settings, now, probe)
     return lines
 
@@ -446,7 +449,7 @@ def _setup_destination(settings: Settings) -> None:
 
 def _setup_first_backup(settings: Settings) -> None:
     from synaptane.server import load_secret_box
-    from synaptane.services import backup_schedule, offsite
+    from synaptane.services import backup, backup_schedule, offsite
     from synaptane.storage.db import Database
 
     print("\n4. First backup")
@@ -476,6 +479,8 @@ def _setup_first_backup(settings: Settings) -> None:
         return
     assert result.archive is not None
     print(f"   [ok] Backup verified: {result.archive}")
+    if result.left_out:
+        print(f"   [{WARNING}] {backup.left_out_warning(result.left_out)}")
     if result.offsite_error:
         print(f"   [FAILED] Off-site copy — {result.offsite_error}")
     for outcome in result.outcomes:

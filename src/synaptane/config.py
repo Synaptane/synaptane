@@ -67,6 +67,7 @@ class Settings(BaseModel):
     # must not keep the application from starting.
     backup_dir: Path | None = None
     backup_time: str = "04:00"
+    backup_recovery: bool = True  # include Git recovery bundles with repository copies
     backup_local_retention_days: int = 7
     # Longest a database dump (or its read-back) may take, in minutes: a stuck pg_dump must
     # not hold the backup lock forever.

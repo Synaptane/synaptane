@@ -1991,6 +1991,7 @@
  "Input read from the cache: ${price} per million tokens.": "Entrée relue depuis le cache : {price} $ par million de jetons.",
  "Requests whose prompt exceeds {tokens} tokens: ${input} / ${output}.": "Requêtes dont le prompt dépasse {tokens} jetons : {input} $ / {output} $.",
  "A backup failed": "Une sauvegarde a échoué",
+ "A backup left files out": "Une sauvegarde a laissé des fichiers de côté",
  "Automatic every day at {time}, in {folder}, all kept.": "Automatique chaque jour à {time}, dans {folder}, toutes gardées.",
  "Automatic every day at {time}, in {folder}, kept {days} days.": "Automatique chaque jour à {time}, dans {folder}, gardées {days} jours.",
  "No automatic backup: no backup folder (SYNAPTANE_BACKUP_DIR).": "Pas de sauvegarde automatique : aucun dossier de sauvegarde (SYNAPTANE_BACKUP_DIR).",
@@ -2012,6 +2013,8 @@
  "BACKUP_TIME “{value}” is not a time: the automatic backup runs at 04:00 (write HH:MM, or off).": "BACKUP_TIME « {value} » n'est pas une heure : la sauvegarde automatique a lieu à 04:00 (écrivez HH:MM, ou off).",
  "Last run of the worker: archive verified.": "Dernier passage du worker : archive vérifiée.",
  "Last run of the worker: archive verified, off-site copy failed.": "Dernier passage du worker : archive vérifiée, copie hors site en échec.",
+ "Last run of the worker: archive verified, without these entries of the recuperation folder: {files}. Give each one its name back, or move it elsewhere.": "Dernier passage du worker : archive vérifiée, sans ces éléments du dossier recuperation : {files}. Redonnez son nom à chacun, ou déplacez-le ailleurs.",
+ "Last run of the worker: archive verified, off-site copy failed, and without these entries of the recuperation folder: {files}. Give each one its name back, or move it elsewhere.": "Dernier passage du worker : archive vérifiée, copie hors site en échec, et sans ces éléments du dossier recuperation : {files}. Redonnez son nom à chacun, ou déplacez-le ailleurs.",
  "Last run of the worker: skipped, another backup was running.": "Dernier passage du worker : sauté, une autre sauvegarde était en cours.",
  "Last run of the worker: skipped, a backup had just been made.": "Dernier passage du worker : sauté, une sauvegarde venait d'être faite.",
  "Last run of the worker: failed.": "Dernier passage du worker : en échec.",
@@ -2606,5 +2609,7 @@
  "The source did not answer in time.": "La source n'a pas répondu à temps.",
  "The source cannot be reached.": "La source est injoignable.",
  "Bearer token (Authorization header)": "Jeton Bearer (en-tête Authorization)",
- "The secret of the external source {name} cannot be read (master key replaced?): enter it again in Settings → External sources.": "Le secret de la source extérieure {name} est illisible (clé maîtresse remplacée ?) : saisissez-le à nouveau dans Paramètres → Sources extérieures."
+ "The secret of the external source {name} cannot be read (master key replaced?): enter it again in Settings → External sources.": "Le secret de la source extérieure {name} est illisible (clé maîtresse remplacée ?) : saisissez-le à nouveau dans Paramètres → Sources extérieures.",
+ "Check the audit log for files set aside. After review, move resolved bundles out of the recovery folder.": "Consultez le journal d’audit pour identifier les fichiers mis de côté. Après vérification, déplacez les archives traitées hors du dossier de récupération.",
+ "Local Git versions to review": "Versions Git locales à examiner"
 }

@@ -257,7 +257,9 @@ def cmd_backup(args: argparse.Namespace) -> int:
 
     Exit codes: 0 all is well; 1 no usable backup (nothing is written to standard output);
     3 archive verified and written, but at least one off-site destination failed. A cron job
-    can therefore keep the local archive on code 3, and alert.
+    can therefore keep the local archive on code 3, and alert. Unexpected entries of the recovery
+    folder, left out, keep 0, with a warning on standard error: the archive is good, and
+    `deploy/host/backup.sh` would throw it away with any other code.
     """
     import tempfile
 
@@ -297,6 +299,8 @@ def cmd_backup(args: argparse.Namespace) -> int:
             f"Backup verified: {target} ({info.users} account(s), {info.spaces} space(s)).",
             file=sys.stderr,
         )
+        if info.left_out:
+            print(f"Warning: {backup.left_out_warning(info.left_out)}", file=sys.stderr)
         if info.key and not args.offsite:
             print(
                 "It contains the master key in plain text: store it somewhere safe, encrypted "

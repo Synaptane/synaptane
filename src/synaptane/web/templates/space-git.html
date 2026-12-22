@@ -39,6 +39,13 @@
 <div class="notice section-gap" role="status"><p>{{ _("Space purpose chosen: it will be written to the repository at the first synchronization (unless it already has its own).") }} <a href="/o/{{ org.slug }}/{{ space.slug }}/-/vocation">{{ _("Review or adapt the purpose") }}</a></p></div>
 {% endif %}
 
+{% if manage and recovery_bundles %}
+<section class="notice notice-warning">
+  <h2>{{ _("Local Git versions to review") }}</h2>
+  <p>{{ _("Check the audit log for files set aside. After review, move resolved bundles out of the recovery folder.") }}</p>
+  {% for name in recovery_bundles %}<div><code>recuperation/{{ space.id }}/{{ name }}</code></div>{% endfor %}
+</section>
+{% endif %}
 {% if space.sync_status == 'conflict' %}
 <form class="card section-gap" method="post" action="/o/{{ org.slug }}/{{ space.slug }}/-/conflicts">
   <h2>{{ _("Conflicts to resolve") }}</h2>

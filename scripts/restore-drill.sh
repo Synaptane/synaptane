@@ -102,13 +102,13 @@ if ! docker image inspect "$image" > /dev/null 2>&1; then
   esac
 fi
 # The manifest is read with the image's Python: nothing else to install on the workstation.
-read -r want_users want_orgs want_spaces < <(
+read -r want_users want_orgs want_spaces want_recovery < <(
   tar -xzOf "$archive" manifest.json | docker run --rm -i --entrypoint python "$image" -c '
 import json, sys
 manifest = json.load(sys.stdin)
 counts = manifest.get("counts") or {}
 print(manifest.get("created_at", "?"), manifest.get("version", "?"), file=sys.stderr)
-print(*(counts.get(k, "-") for k in ("users", "organizations", "spaces")))
+print(*(counts.get(k, "-") for k in ("users", "organizations", "spaces")), len(manifest.get("recovery", {})))
 '
 )
 
@@ -143,3 +143,9 @@ elif [ "$got_users/$got_orgs/$got_spaces" != "$want_users/$want_orgs/$want_space
 fi
 copies="$(dc exec -T app sh -c 'ls /data/repos | wc -l')"
 echo "local copies of the repositories: $copies"
+bundles="$(dc exec -T app python -c 'from pathlib import Path; print(len(list(Path("/data/recuperation").glob("*/*.bundle"))))')"
+echo "recovery bundles: $bundles (manifest: $want_recovery)"
+if [ "$bundles" != "$want_recovery" ]; then
+  echo "Missing recovery bundles." >&2
+  exit 1
+fi

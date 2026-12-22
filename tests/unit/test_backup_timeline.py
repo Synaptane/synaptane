@@ -77,10 +77,10 @@ class Day:
         monkeypatch.setattr(instance, "mark", lambda _s, name: self.mark(name))
         monkeypatch.setattr(backup_schedule, "_enqueue", self.enqueue)
 
-        def write(settings: Settings, folder: Path) -> tuple[Path, list[Path]]:
+        def write(settings: Settings, folder: Path) -> tuple[Path, list[Path], list[str]]:
             self.mark(instance.BACKUP_DONE)
             self.mark(backup_schedule.COMPLETE_DONE)
-            return folder / backup_schedule.auto_name(), []
+            return folder / backup_schedule.auto_name(), [], []
 
         monkeypatch.setattr(backup_schedule, "write_archive", write)
 

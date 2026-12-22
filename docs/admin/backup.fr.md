@@ -34,7 +34,8 @@ Chaque sauvegarde est une archive `.tar.gz` qui contient :
 | La base PostgreSQL (`pg_dump`) | Comptes, organisations, espaces, droits, jetons, réglages, secrets chiffrés, historique des rangements, index sémantique. |
 | La **clé maître** | Sans elle, les secrets chiffrés de la base sont perdus : identifiants Git, clés IA, secrets SSO et webhooks. |
 | Les copies locales des dépôts | Les contenus sont déjà sur les dépôts distants. Les copies gardent ce qui n'a pas encore pu être poussé, par exemple en cas de conflit ou de panne de la forge. |
-| Un manifeste | Version de Synaptane, révision de la base, date, nombre de comptes, d'organisations et d'espaces. |
+| Les [versions Git mises de côté](#versions-git-mises-de-côté) | Branches locales gardées après un changement de dépôt : elles n'existent peut-être nulle part ailleurs. |
+| Un manifeste | Version de Synaptane, révision de la base, date, nombre de comptes, d'organisations et d'espaces, empreintes des versions Git mises de côté. |
 
 Ne sont **pas** sauvegardés :
 - le texte extrait des PDF et des images, qui se reconstruit depuis Git ;
@@ -422,9 +423,42 @@ Codes de sortie :
 
 | Code | Signification |
 |---|---|
-| 0 | Archive vérifiée, et copiée vers toutes les destinations (avec `--offsite`). |
+| 0 | Archive vérifiée, et copiée vers toutes les destinations (avec `--offsite`). Aussi quand des éléments du dossier de récupération ont été laissés de côté : un avertissement les nomme (voir plus bas). |
 | 1 | Pas de sauvegarde utilisable, ou copie hors serveur refusée (réglage manquant) : rien n'a été écrit. |
 | 3 | Archive vérifiée (et écrite si `--output`), mais une destination au moins a échoué (copie ou rétention). Le message dit laquelle. |
+
+## Versions Git mises de côté
+
+Après un changement de dépôt, consultez **Paramètres de l’espace → Git** et le journal
+d’audit pour identifier les fichiers non réappliqués. Chaque fichier `.bundle` de
+`recuperation/<id-espace>/` contient l’ancienne branche locale, historique compris.
+Ouvrez une copie à part avec `git clone -b main chemin.bundle comparaison` en remplaçant
+`main` par la branche concernée. Comparez les versions avant de reporter vos corrections.
+
+Les sauvegardes avec dépôts incluent ces fichiers par défaut. Le manifeste enregistre
+leurs empreintes SHA-256. La restauration les contrôle puis les dépose à part, sans les
+publier. L’exercice mensuel en vérifie aussi le nombre.
+
+Les fichiers locaux restent disponibles jusqu’à votre arbitrage. Après résolution, sortez
+les archives traitées de ce dossier selon la durée de conservation de votre équipe.
+En cas de purge volontaire d’historique, retirez les anciennes copies concernées ou utilisez
+`BACKUP_RECOVERY=false` pour exclure toutes les archives de récupération des prochaines
+sauvegardes. L’option `--without-repos` les exclut aussi. Les sauvegardes antérieures
+restent soumises à leur propre politique de conservation.
+
+Seuls les fichiers nommés par Synaptane (`<id-espace>/<date>T<heure>Z.bundle`) sont sauvegardés.
+Un fichier renommé, une copie sous un autre nom, un lien (jamais suivi), un dossier ou un
+fichier illisible est **laissé de côté, et la sauvegarde se fait avec tout le reste**.
+L’avertissement nomme les premiers et dit quoi faire : redonner son nom au fichier, ou le sortir
+de `recuperation/`. Vous le trouvez :
+- dans la sortie de `synaptane backup`, et de `deploy/host/backup.sh` qui la transmet ;
+- pour la sauvegarde automatique, dans le journal du worker, dans **Administration → Santé** et
+  dans l’alerte envoyée aux super-administrateurs, une fois par semaine au plus ;
+- dans `synaptane backup check`, tant que l’élément est là.
+
+Une restauration ne modifie ni n’efface ce que le dossier contient déjà. Elle refuse, avant de
+toucher à quoi que ce soit, de remplacer un fichier du même nom au contenu différent : déplacez
+ce fichier ailleurs, puis relancez-la.
 
 ## Restaurer
 

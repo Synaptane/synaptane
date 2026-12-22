@@ -388,3 +388,81 @@ def test_restored_copies_lose_hooks_and_dangerous_config(tmp_path: Path) -> None
     config = (copy / ".git" / "config").read_text()
     assert "forge.example/acme.git" in config and "evil" not in config
     assert "repositoryformatversion" in config
+
+
+def test_recovery_bundle_round_trip(
+    settings: Settings, database: Database, empty_database: str, tmp_path: Path
+) -> None:
+    from uuid import uuid4
+
+    from tests.integration.gitutil import git
+
+    work = Remote(tmp_path / "source")
+    work.push({"content/guide.md": "Only here"})
+    name = f"recuperation/{uuid4()}/20261222T123000Z.bundle"
+    source = settings.data_dir / name
+    source.parent.mkdir(parents=True)
+    git(work.work, "bundle", "create", str(source), "main")
+    path = tmp_path / "backup.tgz"
+    with path.open("wb") as out:
+        backup.backup(settings, out)
+    assert list(backup.verify(settings, path)["recovery"]) == [name]
+    target = Settings(database_url=empty_database, data_dir=tmp_path / "restored")
+    with path.open("rb") as stream:
+        backup.restore(target, stream)
+    git(tmp_path, "clone", "-b", "main", str(target.data_dir / name), "recovered")
+    assert (tmp_path / "recovered/content/guide.md").read_text() == "Only here"
+
+    missing = rewrite_archive(path.read_bytes(), lambda key, raw: None if key == name else raw)
+    with pytest.raises(BackupError, match="recovery bundle"):
+        backup.restore(target, io.BytesIO(missing), force=True)
+
+    def damage(entry: str, data: bytes) -> bytes:
+        return b"x" if entry == name else data
+
+    path.write_bytes(rewrite_archive(path.read_bytes(), damage))
+    with pytest.raises(BackupError, match="recovery bundle"):
+        backup.verify(settings, path)
+    with path.open("rb") as stream, pytest.raises(BackupError, match="recovery bundle"):
+        backup.restore(target, stream, force=True)
+    for include in (True, False):
+        out_bytes = io.BytesIO()
+        backup.backup(
+            settings.model_copy(update={"backup_recovery": not include}),
+            out_bytes,
+            with_repos=include,
+        )
+        with tarfile.open(fileobj=io.BytesIO(out_bytes.getvalue())) as archive:
+            assert name not in archive.getnames()
+
+
+def test_a_recovery_folder_sorted_by_hand_survives_the_round_trip(
+    settings: Settings, database: Database, empty_database: str, tmp_path: Path
+) -> None:
+    """With the real PostgreSQL tools (every case: test_backup_recovery.py)."""
+    from tests.integration.gitutil import git
+
+    work = Remote(tmp_path / "source")
+    work.push({"content/guide.md": "Only here"})
+    folder = settings.data_dir / "recuperation" / "11111111-2222-3333-4444-555555555555"
+    folder.mkdir(parents=True)
+    kept = folder / "20261222T123000Z.bundle"
+    git(work.work, "bundle", "create", str(kept), "main")
+    renamed = shutil.copy(kept, folder / "before the move.bundle")
+    (folder / "20261223T123000Z.bundle").symlink_to(settings.key_file)
+    path = tmp_path / "backup.tgz"
+    with path.open("wb") as out:
+        info = backup.backup(settings, out)
+    names = [str(p.relative_to(settings.data_dir)) for p in sorted(folder.iterdir())]
+    assert sorted(info.left_out) == names[1:]
+    assert list(backup.verify(settings, path)["recovery"]) == names[:1]
+
+    # Restored over the same folder: the bundle is back, the other entries did not move.
+    kept.unlink()
+    database.dispose()
+    with path.open("rb") as stream:
+        backup.restore(settings.model_copy(update={"database_url": empty_database}), stream)
+    assert sorted(str(p.relative_to(settings.data_dir)) for p in folder.iterdir()) == names
+    git(tmp_path, "clone", "-b", "main", str(kept), "recovered")
+    assert (tmp_path / "recovered/content/guide.md").read_text() == "Only here"
+    assert Path(renamed).read_bytes() == kept.read_bytes()
