@@ -65,6 +65,8 @@ as well.
 - **Tidy now** (`POST …/tidy`): 5 manual runs per person and per space over 24 hours (20 for
   an organization admin);
 - invitations: 30 per organization per hour;
+- questions to the team: 10 per account per hour, all interfaces included, and 10 open ones per
+  space;
 - email verification links: 3 per account per hour.
 
 `secret_detected`: the content sent (drop, file write) seems to contain a secret (password, API
@@ -229,6 +231,18 @@ the page's front matter (`owner`, `verified`, `review_every`), see
 Each write produces a commit in the caller's name, pushed at once. The commit message ends
 with the channel and the token (`Source: api`, `Via: API · <token name>`); the page shows
 up as a `change` item in the inbox, computed from the Git history.
+
+## Questions to the team
+
+[Questions asked to a space's team](../guide/questions.md), answered by linking a page.
+
+| Method and path | Right | Purpose |
+|---|---|---|
+| `GET …/spaces/{space}/questions?limit=50&offset=0` | reader | Questions, those waiting first, then the latest settled; the total is in `X-Total-Count`. Each one: `id`, `question`, `state` (`open`, `answered`, `lost`: the linked page was deleted, it waits for another one, `declined`), `mine` (asked by you), `path` (linked page), `reason` (why it was declined), `asked_at`, `settled_at` (`null` while it waits). `limit`: 50 at most |
+| `POST …/spaces/{space}/questions` | contributor | `{"question": "…"}` (300 characters at most): asks, and returns the question (201). The same question, still open, is returned rather than asked twice. 422 if a likely secret is detected |
+| `POST …/spaces/{space}/questions/{id}/answer` | contributor | `{"path": "infra/on-call.md"}`: links the Markdown page that answers, also for a declined question. 409 if a page is already linked: to correct it, pass that page as `replaces` |
+| `POST …/spaces/{space}/questions/{id}/decline` | contributor | `{"reason": "…"}` (5 to 300 characters, readable by the whole space): no page will answer. 409 if the question is no longer waiting |
+| `DELETE …/spaces/{space}/questions/{id}` | contributor | Removes your own question and its text for good (204); an administrator of the organization, anyone's |
 
 ## Search
 

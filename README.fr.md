@@ -58,7 +58,7 @@ IA la tient en ordre chaque nuit.
   cherchables et lisibles par vos assistants. Voir
   [Vos fichiers, tous cherchables](#vos-fichiers-tous-cherchables).
 - **Pensé pour les assistants IA (MCP).** Streamable HTTP, avec OAuth 2.1 (PKCE,
-  enregistrement dynamique des clients) ou des jetons personnels. 29 outils et 3 prompts, et
+  enregistrement dynamique des clients) ou des jetons personnels. 30 outils et 3 prompts, et
   des vues dans la conversation (MCP Apps) pour relire, ranger et annuler sans la quitter.
   Testé avec les connecteurs de Claude.ai, Claude Desktop, Claude Code et ChatGPT. Une
   connexion peut être limitée à la lecture seule, à l'inbox ou à certains espaces.

@@ -36,6 +36,7 @@ from synaptane.mcp import (
     inbox_view,
     last_tidy,
     prompts,
+    questions,
     reading,
     review,
     runs,
@@ -99,7 +100,8 @@ Good practices:
   `related` (pages close to a page on the topic) and `search`, to complete rather than
   duplicate. A close page with `linked: false` is a link to add.
 - Answer citing the title and URL of every page used (the `search` URL points to the
-  matching section), and say what the second brain does not contain.
+  matching section), and say what the second brain does not contain (`ask_team` asks the
+  team for it, only if the user wants to).
 - Trust: prefer verified pages (`verified`); say when one is due for review (`stale`) or
   `reported_outdated` by its readers: it may be outdated. A page last written by an AI (`ai`
   in its last change) and not verified since deserves more caution than one a person wrote
@@ -131,12 +133,16 @@ class Attachment(BaseModel):
     content_base64: str = Field(description="File content, base64-encoded")
 
 
-def _untitled(schema: Any) -> Any:
+def _untitled(schema: Any, shared: dict[str, Any]) -> Any:
     """Schema without what repeats or weighs for nothing, the tool list being reread on every
     turn: the `title` Pydantic adds to every field ("Space", "Max Entries"; an argument named
     `title`, an object, stays), the `anyOf` with `null` of an optional argument (its type
-    alone), and empty defaults ("", false: `required` already tells the optional ones)."""
+    alone), empty defaults ("", false: `required` already tells the optional ones), the zero
+    minimum of a count or a position (still checked), and the reference to a definition
+    (`shared`: `$defs`), replaced by it: each is used once, and none contains itself."""
     if isinstance(schema, dict):
+        if (name := str(schema.get("$ref", "")).removeprefix("#/$defs/")) in shared:
+            return _untitled(shared[name], shared)
         options = schema.get("anyOf")
         if (
             isinstance(options, list)
@@ -152,12 +158,14 @@ def _untitled(schema: Any) -> Any:
         if "default" in schema and schema["default"] in ("", False, None):
             schema = {k: v for k, v in schema.items() if k != "default"}  # `required` says it
         return {
-            key: _untitled(value)
+            key: _untitled(value, shared)
             for key, value in schema.items()
             if not (key == "title" and isinstance(value, str))
+            and not (key == "minimum" and value == 0)
+            and key != "$defs"
         }
     if isinstance(schema, list):
-        return [_untitled(value) for value in schema]
+        return [_untitled(value, shared) for value in schema]
     return schema
 
 
@@ -165,7 +173,7 @@ def _lean(tool: MCPTool) -> MCPTool:
     """The published tool: lean schema, description on one line (no docstring indent)."""
     return tool.model_copy(
         update={
-            "input_schema": _untitled(tool.input_schema),
+            "input_schema": _untitled(tool.input_schema, tool.input_schema.get("$defs", {})),
             "description": " ".join((tool.description or "").split()),
         }
     )
@@ -353,6 +361,7 @@ def build_mcp(settings: Settings, database: Database, ws: Workspace) -> MCPServe
     server.run_prompt = run_team_prompt
     reading.register(server, kit)
     brief.register(server, kit)
+    questions.register(server, kit)
     then_and_now.register(server, kit)
     prompts.register(server)
     call, space_of = kit.call, kit.space_of
@@ -360,7 +369,7 @@ def build_mcp(settings: Settings, database: Database, ws: Workspace) -> MCPServe
     @server.tool(title="Add to inbox", annotations=ADDS, structured_output=False)
     def inbox_add(
         space: SpaceArg,
-        title: Annotated[str, Field(description="Clear title of the information")],
+        title: Annotated[str, Field(description="Clear title")],
         content: Annotated[
             str, Field(description="Self-contained Markdown: context, facts, links")
         ],
@@ -597,14 +606,14 @@ def build_mcp(settings: Settings, database: Database, ws: Workspace) -> MCPServe
     def append_page(
         space: SpaceArg,
         path: PathArg,
-        content: Annotated[str, Field(description="Text appended as is at the end of the file")],
+        content: Annotated[str, Field(description="Text to append")],
         base_sha: Annotated[str, Field(description="sha returned by the previous call, or read")],
         message: MessageArg = "",
         confirm_not_secret: SecretArg = False,
     ) -> str:
         """Appends `content` as is to an existing text file (contributor; start with a
         line break if needed). For a long file: the first part with write_page, then chunks
-        here, each with the `base_sha` returned by the previous call."""
+        here."""
         path = _relative(path)
         with call() as c:
             found = space_of(c, space)

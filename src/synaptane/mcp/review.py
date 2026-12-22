@@ -5,7 +5,8 @@ as outdated by their readers, in one space or all. A host that renders MCP Apps 
 the web and desktop, ChatGPT, VS Code) shows them as cards to go through one by one: "Verify
 text" verifies the page (`verify_page`, through the host, which asks for confirmation),
 "Needs an update" asks the assistant to propose one, "Open" opens it in Synaptane. Any other
-client gets the same list as text, to go through with the user.
+client gets the same list as text, to go through with the user. The questions asked to the team
+(`questions.listed`) follow, in the text only: the view is about pages.
 
 The view (`apps/review.html`, see `views`) holds no data: it receives the tool's result from
 the host, loads nothing from anywhere, and shows page titles and readers' reasons as text only.
@@ -20,7 +21,7 @@ from pydantic import Field
 
 from synaptane.core.errors import ErrorCode, SynaptaneError
 from synaptane.core.markdown import title_of
-from synaptane.mcp import views
+from synaptane.mcp import questions, views
 from synaptane.mcp.kit import READ_ONLY, Kit, quoted
 from synaptane.services import content, freshness, reports, spaces
 
@@ -44,7 +45,7 @@ def register(apps: Apps, kit: Kit) -> None:
     ) -> CallToolResult:
         """Pages due for review or reported as outdated by readers, to go through with the
         user: verify_page only for a page they confirm still holds; otherwise propose an
-        update."""
+        update. Then the questions to the team."""
         with kit.call() as c:
             targets = (
                 [kit.space_of(c, space)]
@@ -97,8 +98,10 @@ def register(apps: Apps, kit: Kit) -> None:
                         "can_verify": file.text is not None and kit.can_write(c, target),
                     }
                 )
+            asked = questions.listed(kit, c, targets[0] if space.strip() else None, targets)
+            texts = [_text(shown, len(queue)), asked]
             return CallToolResult(
-                content=[TextContent(type="text", text=_text(shown, len(queue)))],
+                content=[TextContent(type="text", text="\n\n".join(t for t in texts if t))],
                 structured_content={"pages": shown, "total": len(queue)},
             )
 

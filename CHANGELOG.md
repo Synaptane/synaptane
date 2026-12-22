@@ -10,9 +10,10 @@ of the target version.
 
 ## [Unreleased]
 
-Upgrading from 1.18.0 applies migration `0038`. Back up first. REST and MCP clients written
-for 1.18 keep working. When they verify a page or correct a note without the `base_sha` they
-read, they get a warning (`X-Deprecated` header, `Warning:` line in MCP): 2.0 will require it.
+Upgrading from 1.18.0 applies migrations `0038` and `0039`. Back up first. REST and MCP clients
+written for 1.18 keep working. When they verify a page or correct a note without the
+`base_sha` they read, they get a warning (`X-Deprecated` header, `Warning:` line in MCP): 2.0
+will require it.
 The worker counts the pages of the PDFs already indexed. Their text stays available meanwhile
 and their vectors are kept, so nothing is billed again unless the text itself changes.
 
@@ -39,6 +40,10 @@ and their vectors are kept, so nothing is billed again unless the text itself ch
   with a key are not counted until its price is entered: the Semantic search page says so. The
   price is asked again when the provider, model or address changes, and a refused form keeps
   what was typed.
+- Readers can request documentation on the web. Contributors can ask, link an answer, correct
+  it, or decline a question with a reason, on the web, over REST (`…/spaces/{space}/questions`)
+  and in MCP (`ask_team` with `action`; `pages_to_review` lists the questions). Authors can
+  remove their questions. The number of open questions is limited.
 
 ## [1.18.0] - 2026-11-11
 

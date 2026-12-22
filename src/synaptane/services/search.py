@@ -1097,6 +1097,9 @@ def search(
         visible = [s for s in visible if s.address in wanted]
     for space in visible:
         _ = space.organization  # loaded here: the search threads do not use the session
+    from synaptane.services import questions
+
+    answers = {} if regex else questions.destinations(session, visible, query.text)
     counts = reports.open_counts(session, (s.id for s in visible))
     address = {s.id: s.address for s in visible}
     reported = {(address[i], path): n for (i, path), n in counts.items()}
@@ -1135,6 +1138,40 @@ def search(
     matched: set[tuple[str, str]] = set()  # every candidate found by words, beyond `limit` too
 
     def done(found: list[Hit]) -> list[Hit]:
+        # A question is an alternate title only after a contributor links a real page.
+        # Apply the same permissions, folder, date, verification and pagination as other hits.
+        if answers:
+            pinned = []
+            for space, rank in zip(visible, space_ranks, strict=True):
+                if rank is None:
+                    continue
+                roots = rank[0]
+                for path in sorted(answers.get(space.id, set())):
+                    if not scopes[space.id].includes(path):
+                        continue
+                    if not ws.local_repository(space).blob_entry(f"{CONTENT_DIR}/{path}"):
+                        continue
+                    old = next(
+                        (h for h in found if h.address == space.address and h.path == path), None
+                    )
+                    if old:
+                        found.remove(old)
+                        pinned.append(old)
+                    else:
+                        pinned.append(
+                            Hit(
+                                space.organization.slug,
+                                space.slug,
+                                space.name,
+                                path,
+                                _title(roots.clone, path),
+                                0.0,
+                                [],
+                                freshness=_state(roots.states, path, False),
+                                edit=roots.edits.get(path),
+                            )
+                        )
+            found = pinned + found
         if len(matched.union((hit.address, hit.path) for hit in found)) > MAX_RESULTS:
             incomplete.add("results")
         found = found[:limit]

@@ -12,6 +12,7 @@
 {% set tidy_tab %}{{ _("Tidy-up") }}{% if tidy_failing(space) %}<span class="tab-alert" aria-hidden="true"></span><span class="sr-only"> ({{ _("failing") }})</span>{% endif %}{% endset %}
 {{ section_tabs(_("Space sections"), [
   ("inbox", space_base ~ "/inbox", _("Inbox")),
+  ("questions", space_base ~ "/questions", _("Questions")),
   ("tidy", space_base ~ "/tidy", tidy_tab),
   ("activity", space_base ~ "/activity", _("Activity")),
   ("health", space_base ~ "/health", _("Health")),

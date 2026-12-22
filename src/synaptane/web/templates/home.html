@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "icons.html" import icon, file_icon %}
+{% from "ui.html" import csrf_field with context %}
 {% block title %}{{ _("Home") }} · Synaptane{% endblock %}
 {% block content %}
 <header class="page-header">
@@ -20,6 +21,29 @@
   <label class="sr-only" for="home-q">{{ _("Search all your spaces") }}</label>
   <input id="home-q" type="search" name="q" placeholder="{{ _('Search everywhere') }}" autocomplete="off">
 </form>
+{% if question_updates %}
+<section class="card section-gap-small">
+  <h2>{{ _("Team questions") }}</h2>
+  {% for entry in question_updates %}
+    {% set s, item = entry.space, entry.item %}
+    {% set question_url = "/o/" ~ s.address ~ "/questions" %}
+    <div class="actions">
+      <span class="badge">{{ s.name }}</span>
+      {% if entry.waiting %}
+        <a href="{{ question_url }}?item={{ item.id }}#q-{{ item.id }}">{{ item.question }}</a>
+      {% else %}
+        {% if entry.state == 'answered' %}
+        <a href="/o/{{ s.address }}/p/{{ url_path(item.path) }}">{{ _("Answer to your question") }} · {{ item.question }}</a>
+        {% else %}
+        <a href="{{ question_url }}?item={{ item.id }}#q-{{ item.id }}">{{ _("Question declined") }} · {{ item.question }}</a>
+        {% endif %}
+        <form method="post" action="{{ question_url }}/{{ item.id }}">{{ csrf_field() }}<button class="button" name="action" value="seen">{{ _("Mark as read") }}</button></form>
+      {% endif %}
+    </div>
+  {% endfor %}
+  {% if more_questions %}<p class="muted">{{ _("Other questions are waiting in the Questions tab of your spaces.") }}</p>{% endif %}
+</section>
+{% endif %}
 <div class="home-columns">
   <section class="card home-panel" aria-labelledby="home-waiting">
     <h2 id="home-waiting">{{ _("Waiting") }}</h2>
