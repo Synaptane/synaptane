@@ -2635,6 +2635,7 @@
  "Modified since verification": "Modifiée depuis la vérification",
  "Monthly semantic search limit (€)": "Plafond mensuel de recherche sémantique (€)",
  "No questions yet.": "Aucune question pour le moment.",
+ "OCR on {n} page": "{n} page lue par OCR",
  "OCR on {n} pages": "{n} pages lues par OCR",
  "Older notes share this title. Check the original commit before choosing a destination.": "Plusieurs anciennes notes portent ce titre. Consultez le commit d’origine avant de choisir une destination.",
  "Open question": "En attente de réponse",
@@ -2664,7 +2665,14 @@
  "Share this question": "Partager cette question",
  "Some PDFs have missing text. Search results may be incomplete.": "Le texte de certains PDF manque en partie ou en totalité. Les résultats peuvent être incomplets.",
  "Team questions": "Questions de l’équipe",
- "Text available for {read} of {total} PDF pages": "Texte disponible pour {read} pages sur {total} du PDF",
+ "Text available for {n} of {total} PDF page": [
+  "Texte disponible pour {n} page sur {total} du PDF",
+  "Texte disponible pour {n} pages sur {total} du PDF"
+ ],
+ "Text available for {n} of {total} PDF pages": [
+  "Texte disponible pour {n} page sur {total} du PDF",
+  "Texte disponible pour {n} pages sur {total} du PDF"
+ ],
  "The note has changed. Compare the current note with your draft before saving.": "La note a changé. Comparez la version actuelle à votre brouillon avant d’enregistrer.",
  "The page changed. Review the differences and verify the new version.": "La page a changé. Relisez les différences avant de vérifier la nouvelle version.",
  "The reference is unavailable in the last 50 changes. Reread the whole page.": "Version de référence introuvable parmi les 50 derniers changements. Relisez la page entière.",

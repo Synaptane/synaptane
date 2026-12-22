@@ -221,8 +221,8 @@
     {% set pdf_url = raw_url(file.path) ~ ("#page=" ~ pdf_page if pdf_page else "") %}
     <div class="notice">
       {% if pdf_coverage %}
-        <strong>{{ _("Text available for {read} of {total} PDF pages", read=pdf_coverage.read, total=pdf_coverage.total) }}</strong>
-        · {{ _("OCR on {n} pages", n=pdf_coverage.ocr) }}
+        <strong>{{ _(pl(pdf_coverage.total, "Text available for {n} of {total} PDF page", "Text available for {n} of {total} PDF pages"), n=pdf_coverage.read, total=pdf_coverage.total) }}</strong>
+        · {{ _(pl(pdf_coverage.ocr, "OCR on {n} page", "OCR on {n} pages"), n=pdf_coverage.ocr) }}
         {% if pdf_coverage.word_search is defined and not pdf_coverage.word_search %}
         <p>{{ _("Extracted text exceeds 10 MiB. Word search only matches the file name.") }}</p>
         {% endif %}
