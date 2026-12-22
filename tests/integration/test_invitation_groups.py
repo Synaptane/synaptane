@@ -31,7 +31,7 @@ from synaptane.storage.models import (
     OrgMember,
     User,
 )
-from tests.htmlutil import data_test, select_one
+from tests.htmlutil import data_test, parse, select_one
 from tests.htmlutil import select as select_html
 from tests.integration.conftest import PASSWORD, make_user, token_for
 from tests.integration.teamdata import Team, configure, role
@@ -278,7 +278,7 @@ def test_a_group_deleted_before_the_acceptance_is_not_joined(
     assert select_one(page, data_test("invitation-access")).text == (
         "Infra : lecteur, par le groupe « Direction »"
     )
-    assert "RH" not in page
+    assert "RH" not in parse(page).text  # the text shown: a random token may contain "RH"
     accept(db, created.token)
     assert groups_of(db, "zoe") == ["Direction"]
     assert role(db, "zoe", team.wiki.other) is None

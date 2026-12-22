@@ -10,7 +10,7 @@ of the target version.
 
 ## [Unreleased]
 
-## [1.19.0] - 2026-12-22
+## [1.19.0] - 2026-12-23
 
 What was reviewed, filed, found or left unanswered is now said precisely: a verification covers
 the text that was read, every note filed gets a receipt, a PDF is searched and cited page by
