@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from synaptane.core.errors import ErrorCode, SynaptaneError
@@ -19,6 +20,7 @@ from synaptane.services import (
     freshness,
     git_sync,
     health,
+    reports,
     routine_agent,
     spaces,
 )
@@ -52,6 +54,14 @@ def write(
 ) -> None:
     content.write_file(db, database, wiki.alice, ctx, wiki.infra, path, text.encode())
     db.commit()
+
+
+def _sha(ctx: Workspace, wiki: Wiki, path: str) -> str:
+    return content.read_file(wiki.alice, ctx, wiki.infra, path).sha
+
+
+def _tracked(text: str) -> str:
+    return freshness.update_front_matter(text, {freshness.DIGEST: freshness.fingerprint(text)})
 
 
 def blob(ctx: Workspace, wiki: Wiki, path: str) -> str:
@@ -97,12 +107,14 @@ def test_verifying_keeps_the_text_and_is_not_a_change_for_tidying(
     )
     write(db, database, ctx, wiki, PROXMOX, original)
     settle(db, ctx, wiki)
-    result = freshness.verify_page(db, database, wiki.alice, ctx, wiki.infra, PROXMOX)
+    result = freshness.verify_page(
+        db, database, wiki.alice, ctx, wiki.infra, PROXMOX, base_sha=_sha(ctx, wiki, PROXMOX)
+    )
     db.commit()
     day = today(wiki).isoformat()
     assert result.commit and result.path == PROXMOX
-    assert blob(ctx, wiki, PROXMOX) == original.replace(
-        "sauvegarde]\n", f"sauvegarde]\nverified: {day}\nowner: alice\n"
+    assert blob(ctx, wiki, PROXMOX) == _tracked(
+        original.replace("sauvegarde]\n", f"sauvegarde]\nverified: {day}\nowner: alice\n")
     )
     assert result.freshness.is_verified and result.freshness.owner == "alice"
     clone = ctx.clone_path(wiki.infra.id)
@@ -112,16 +124,36 @@ def test_verifying_keeps_the_text_and_is_not_a_change_for_tidying(
     assert pending(db, ctx, wiki) == []
     # Page without front matter: the block is created at the top, the text follows as is.
     readme = blob(ctx, wiki, "README.md")
-    freshness.verify_page(db, database, wiki.alice, ctx, wiki.infra, "README.md")
+    freshness.verify_page(
+        db,
+        database,
+        wiki.alice,
+        ctx,
+        wiki.infra,
+        "README.md",
+        base_sha=_sha(ctx, wiki, "README.md"),
+    )
     db.commit()
-    assert blob(ctx, wiki, "README.md") == f"---\nverified: {day}\nowner: alice\n---\n" + readme
+    assert blob(ctx, wiki, "README.md") == _tracked(
+        f"---\nverified: {day}\nowner: alice\n---\n" + readme
+    )
     assert pending(db, ctx, wiki) == []
     # A second verification on the same day changes nothing: no commit.
-    again = freshness.verify_page(db, database, wiki.alice, ctx, wiki.infra, "README.md")
+    again = freshness.verify_page(
+        db,
+        database,
+        wiki.alice,
+        ctx,
+        wiki.infra,
+        "README.md",
+        base_sha=_sha(ctx, wiki, "README.md"),
+    )
     assert again.commit is None and again.freshness.is_verified
     # A real change, even verified afterwards, still has to be reviewed.
     write(db, database, ctx, wiki, PROXMOX, blob(ctx, wiki, PROXMOX).replace("2h", "3h"))
-    freshness.verify_page(db, database, wiki.alice, ctx, wiki.infra, PROXMOX)
+    freshness.verify_page(
+        db, database, wiki.alice, ctx, wiki.infra, PROXMOX, base_sha=_sha(ctx, wiki, PROXMOX)
+    )
     db.commit()
     assert pending(db, ctx, wiki) == [f"Page changed: {PROXMOX}"]
 
@@ -147,6 +179,7 @@ def test_a_page_verified_again_unchanged_waits_longer(
             ctx,
             wiki.infra,
             PROXMOX,
+            base_sha=_sha(ctx, wiki, PROXMOX),
             **kwargs,  # type: ignore[arg-type]
         )
         db.commit()
@@ -212,7 +245,15 @@ def test_a_page_left_by_tidying_stays_listed_once_verified(
     db.flush()
     changes.compact(db, ctx, wiki.infra)  # the marker moves past the left page
     db.commit()
-    freshness.verify_page(db, database, wiki.alice, ctx, wiki.infra, "nouvelle.md")
+    freshness.verify_page(
+        db,
+        database,
+        wiki.alice,
+        ctx,
+        wiki.infra,
+        "nouvelle.md",
+        base_sha=_sha(ctx, wiki, "nouvelle.md"),
+    )
     db.commit()
     db.expire_all()
     found = [(i.status, i.title, i.reason) for i, _ in changes.pending(db, ctx, wiki.infra)]
@@ -270,7 +311,7 @@ def test_search_prefers_verified_pages_without_overriding_relevance(
     verified = f"---\nverified: {date.today().isoformat()}\n---\n"
     write(db, database, ctx, wiki, "bascule-a.md", stale_page() + body)
     write(db, database, ctx, wiki, "bascule-b.md", body)
-    write(db, database, ctx, wiki, "bascule-c.md", verified + body)
+    write(db, database, ctx, wiki, "bascule-c.md", _tracked(verified + body))
     hits = search_service.search(db, wiki.alice, ctx, "bascule secours")
     order = [h.path for h in hits if h.path.startswith("bascule-")]
     assert order == ["bascule-c.md", "bascule-b.md", "bascule-a.md"]
@@ -299,7 +340,7 @@ def test_health_lists_pages_to_review_and_pages_without_owner(
 ) -> None:
     write(db, database, ctx, wiki, "vieille.md", stale_page())
     recent = (date.today() - timedelta(days=200)).isoformat()
-    write(db, database, ctx, wiki, "sans.md", f"---\nverified: {recent}\n---\n# Sans\n")
+    write(db, database, ctx, wiki, "sans.md", _tracked(f"---\nverified: {recent}\n---\n# Sans\n"))
     report = health.space_health(wiki.bob, ctx, wiki.infra)
     [due] = report.due
     assert (due.path, due.owner) == ("vieille.md", "alice")
@@ -353,7 +394,13 @@ def test_page_badge_menu_and_verification_form(
     assert "Jamais vérifiée" in page and 'data-test="verify-page"' in page
     response = client.post(
         "/o/acme/infra/-/verify",
-        data={"csrf": csrf(client, url), "path": PROXMOX, "owner": "", "review_every": "3m"},
+        data={
+            "csrf": csrf(client, url),
+            "path": PROXMOX,
+            "base_sha": _sha(ctx, wiki, PROXMOX),
+            "owner": "",
+            "review_every": "3m",
+        },
         follow_redirects=False,
     )
     assert response.status_code == 303 and response.headers["location"] == url
@@ -386,7 +433,7 @@ def test_stale_badge_and_modified_since_verification(
     login(client, "alice")
     page = client.get("/o/acme/infra/p/vieille.md").text
     assert 'class="verify-badge verify-stale"' in page and "À revoir depuis le" in page
-    assert "modifiée depuis la vérification" in page  # last commit after the date
+    assert "Version vérifiée inconnue" in page  # no reference for an imported page
     assert 'class="verify-mark verify-stale"' in client.get("/o/acme/infra").text
 
 
@@ -420,7 +467,11 @@ def test_rest_verify_read_and_search_fields(
     alice = {"Authorization": f"Bearer {token_for(database, 'alice')}"}
     bob = {"Authorization": f"Bearer {token_for(database, 'bob')}"}
     assert client.post(f"{base}/verify/{PROXMOX}", json={}, headers=bob).status_code == 403
-    response = client.post(f"{base}/verify/{PROXMOX}", json={"review_every": "90d"}, headers=alice)
+    response = client.post(
+        f"{base}/verify/{PROXMOX}",
+        json={"review_every": "90d", "base_sha": _sha(ctx, wiki, PROXMOX)},
+        headers=alice,
+    )
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["commit"] and body["path"] == PROXMOX
@@ -460,7 +511,9 @@ def test_rest_verify_read_and_search_fields(
 def test_tidy_agent_cannot_erase_or_forge_verification(
     db: Session, database: Database, ctx: Workspace, wiki: Wiki
 ) -> None:
-    freshness.verify_page(db, database, wiki.alice, ctx, wiki.infra, PROXMOX)
+    freshness.verify_page(
+        db, database, wiki.alice, ctx, wiki.infra, PROXMOX, base_sha=_sha(ctx, wiki, PROXMOX)
+    )
     db.commit()
     verified = blob(ctx, wiki, PROXMOX)
     repo = ctx.local_repository(wiki.infra)
@@ -493,15 +546,25 @@ def test_mcp_verify_page_and_verification_fields(live: Live) -> None:  # noqa: F
     alice = token_for(live.database, "alice")
     day = datetime.now(ZoneInfo("Europe/Paris")).date().isoformat()
     infra: dict[str, object] = {"space": "acme/infra"}
-    results = mcp_calls(
+    [initial] = mcp_calls(live, alice, ("read", {**infra, "path": "README.md"}))
+    first_sha = re.search(r"sha: (\w+)", initial[1])
+    assert first_sha
+    results = [initial] + mcp_calls(
         live,
         alice,
-        ("read", {**infra, "path": "README.md"}),
-        ("verify_page", {**infra, "path": "README.md", "review_every": "1y"}),
+        (
+            "verify_page",
+            {**infra, "path": "README.md", "review_every": "1y", "base_sha": first_sha[1]},
+        ),
         ("read", {**infra, "path": "README.md"}),
         ("search", {"query": "sauvegarde"}),
         ("fetch", {"id": "acme/infra/README.md"}),
-        ("verify_page", {**infra, "path": "README.md"}),
+    )
+    current = json.loads(results[4][1])["metadata"]["sha"]
+    results += mcp_calls(
+        live,
+        alice,
+        ("verify_page", {**infra, "path": "README.md", "base_sha": current}),
         (
             "write_page",
             {**infra, "path": "README.md", "content": "# Infra\n\nRéécrite.\n", "base_sha": "x"},
@@ -531,6 +594,18 @@ def test_mcp_verify_page_and_verification_fields(live: Live) -> None:  # noqa: F
     assert not error and "kept" in answer
     [(_, read)] = mcp_calls(live, alice, ("read", {**infra, "path": "README.md"}))
     assert f"verified: {day}" in read and "Réécrite." in read
+    assert "modified_since_verification: true" in read
+    stale, hit_result, fetched = mcp_calls(
+        live,
+        alice,
+        ("verify_page", {**infra, "path": "README.md", "base_sha": current}),
+        ("search", {"query": "Réécrite"}),
+        ("fetch", {"id": "acme/infra/README.md"}),
+    )
+    assert stale[0] and "changed" in stale[1]
+    result = json.loads(hit_result[1])["results"][0]
+    assert result["verification_state"] == "modified" and not result["verified"]
+    assert json.loads(fetched[1])["metadata"]["verification_state"] == "modified"
     bob = token_for(live.database, "bob")
     [(_, listed)] = mcp_calls(live, bob, ("list_spaces", {}), writer=False)
     assert "reader" in listed
@@ -572,3 +647,175 @@ def test_weekly_reminder_to_owners(
     user.notify_routines = False
     db.commit()
     assert freshness.send_reminders(database, ctx, now=monday + timedelta(days=7)) == 0
+
+
+def test_the_reminder_only_lists_overdue_or_reported_pages(
+    smtp: Inbox,  # noqa: F811
+    client: TestClient,
+    db: Session,
+    database: Database,
+    ctx: Workspace,
+    wiki: Wiki,
+) -> None:
+    """A link added to a page that is not due is not worth an email. The page stays listed
+    where people look for work, unless its owner asked for no review."""
+    day = date.today()
+    head = f"---\nowner: alice\nverified: {day.isoformat()}\n---\n"
+
+    def page(path: str, text: str, period: str = "") -> None:
+        full = head.replace("---\n", f"---\nreview_every: {period}\n", 1) if period else head
+        write(db, database, ctx, wiki, path, _tracked(full + text))
+
+    def link(path: str) -> None:
+        write(db, database, ctx, wiki, path, blob(ctx, wiki, path) + "\n[Accueil](README.md)\n")
+
+    page("jamais.md", "# Jamais\n", "never")
+    page("annuelle.md", "# Annuelle\n", "1y")
+    page("signalee.md", "# Signalée\n", "never")
+    write(db, database, ctx, wiki, "import.md", head + "# Import\n")  # reviewed text unknown
+    unknown = head.replace("---\n", "---\nreview_every: never\n", 1)
+    write(db, database, ctx, wiki, "import-jamais.md", unknown + "# Import jamais\n")
+    for path in ("jamais.md", "annuelle.md", "signalee.md"):
+        link(path)
+    user = wiki.alice.user
+    user.email, user.email_verified_at = "alice@example.com", datetime.now(UTC)
+    db.commit()
+    monday = datetime.now(ZoneInfo("Europe/Paris")).replace(hour=10, minute=0)
+    monday -= timedelta(days=monday.weekday())
+
+    def queue() -> list[str]:
+        return [row.path for row in freshness.review_queue(db, ctx, [wiki.infra])]
+
+    assert freshness.space_states(ctx, wiki.infra)["jamais.md"].state == "modified"
+    assert queue() == ["annuelle.md", "import.md"]
+    assert freshness.send_reminders(database, ctx, now=monday) == 0
+    assert smtp.messages == []
+
+    reports.report(db, wiki.bob, ctx, wiki.infra, "signalee.md", "Le lien est faux.")
+    write(db, database, ctx, wiki, "vieille.md", stale_page())
+    db.commit()
+    assert queue() == ["signalee.md", "vieille.md", "annuelle.md", "import.md"]
+    assert freshness.send_reminders(database, ctx, now=monday) == 1
+    [message] = smtp.messages
+    _, subject, body = received(message)
+    assert subject == "Pages à revoir : 2"
+    assert "signalee.md (signalements × 1)" in body and "vieille.md (à revoir depuis le" in body
+    for path in ("jamais.md", "annuelle.md", "import.md", "import-jamais.md"):
+        assert path not in body
+
+    # Home page and Health tab: listed as before, except the pages never to review.
+    login(client, "alice")
+    listed = client.get("/").text
+    tab = client.get("/o/acme/infra/health").text
+    review = tab.split('id="health-review"')[1].split("</section>")[0]
+    for path in ("vieille.md", "annuelle.md", "import.md"):
+        assert f"À revoir\u00a0: {path}" in listed and f"/p/{path}" in review, path
+    for path in ("jamais.md", "import-jamais.md"):
+        assert f"À revoir\u00a0: {path}" not in listed and f"/p/{path}" not in review, path
+    # The page itself still says that it changed.
+    assert "Modifiée depuis la vérification" in client.get("/o/acme/infra/p/jamais.md").text
+
+
+def test_mcp_lists_modified_pages_unless_never_to_review(live: Live) -> None:  # noqa: F811
+    alice = token_for(live.database, "alice")
+    day = date.today().isoformat()
+    with live.database.session() as session:
+        infra = session.scalar(select(Space).where(Space.slug == "infra"))
+        assert infra is not None and live.ws is not None
+        clone = live.ws.clone_path(infra.id)
+    for name, period in (("jamais.md", "never"), ("annuelle.md", "1y")):
+        text = f"---\nowner: alice\nverified: {day}\nreview_every: {period}\n---\n# Page\n"
+        (clone / "content" / name).write_text(_tracked(text) + "\nUn lien.\n")
+    git(clone, "add", "-A")
+    git(clone, "commit", "-qm", "Liens")
+    for arguments in ({}, {"mine": True}):
+        [(error, listed)] = mcp_calls(live, alice, ("pages_to_review", dict(arguments)))
+        assert not error and "annuelle.md (modified, owner alice)" in listed, listed
+        assert "jamais.md" not in listed
+
+
+def test_health_counts_a_modified_and_reported_page_once(
+    client: TestClient, db: Session, database: Database, ctx: Workspace, wiki: Wiki
+) -> None:
+    def count() -> int:
+        found = re.search(r"<strong>(\d+) points? à vérifier", client.get(url).text)
+        return int(found[1]) if found else 0
+
+    url = "/o/acme/infra/health"
+    login(client, "alice")
+    text = blob(ctx, wiki, PROXMOX)
+    verified = f"---\nowner: alice\nverified: {date.today().isoformat()}\n---\n{text}"
+    write(db, database, ctx, wiki, PROXMOX, _tracked(verified))
+    before = count()
+    write(db, database, ctx, wiki, PROXMOX, blob(ctx, wiki, PROXMOX).replace("2h", "3h"))
+    assert count() == before + 1
+    reports.report(db, wiki.bob, ctx, wiki.infra, PROXMOX, "Plus à 2h.")
+    db.commit()
+    assert count() == before + 1
+    assert "Plus à 2h." in client.get(url).text
+    # Overdue and reported: shown in both lists, still one thing to check.
+    late = f"---\nowner: alice\nverified: 2020-01-01\nreview_every: 6m\n---\n{text}"
+    write(db, database, ctx, wiki, PROXMOX, _tracked(late))
+    page = client.get(url).text
+    assert count() == before + 1
+    assert page.count(f"/p/{PROXMOX}") >= 2 and "2020-07-01" in page
+
+
+def test_review_follows_content_and_rejects_an_old_tab(
+    client: TestClient, db: Session, database: Database, ctx: Workspace, wiki: Wiki
+) -> None:
+    login(client, "alice")
+    root = "/o/acme/infra"
+    page = f"{root}/p/{PROXMOX}"
+    api = "/api/v1/organizations/acme/spaces/infra"
+    auth = {"Authorization": f"Bearer {token_for(database, 'alice')}"}
+    url = f"{api}/verify/{PROXMOX}"
+    assert client.post(url, json={"base_sha": _sha(ctx, wiki, PROXMOX)}, headers=auth).json()[
+        "freshness"
+    ]["verified"]
+    # Updating tracking fields does not invalidate the reviewed content.
+    changed = client.post(url, json={"verify": False, "owner": "bob"}, headers=auth)
+    assert changed.json()["freshness"]["verified"]
+    seen = _sha(ctx, wiki, PROXMOX)
+    assert f'name="base_sha" value="{seen}"' in client.get(page).text
+    form = {"csrf": csrf(client, page), "path": PROXMOX, "base_sha": seen}
+    reviewed = blob(ctx, wiki, PROXMOX)
+    assert "2h" in reviewed
+    write(db, database, ctx, wiki, PROXMOX, reviewed.replace("2h", "14h"))
+    updated = blob(ctx, wiki, PROXMOX)
+    info = client.get(f"{api}/files/{PROXMOX}", headers=auth).json()
+    assert info["freshness"]["state"] == "modified"
+    assert not info["freshness"]["verified"]
+    assert info["freshness"]["verified_at"] == today(wiki).isoformat()
+    state = freshness.space_states(ctx, wiki.infra)[PROXMOX]
+    assert state.state == "modified" and state.search_factor() == 1
+    assert "Modifiée depuis la vérification" in client.get(page).text
+    assert (
+        "Modifiée depuis la vérification"
+        in client.get("/search", params={"q": "sauvegarde nocturne"}).text
+    )
+    diff = client.get(f"{root}/-/review-diff/{PROXMOX}")
+    assert "2h" in diff.text and "14h" in diff.text and 'data-test="review-diff"' in diff.text
+    stale = client.post(f"{root}/-/verify", data=form)
+    assert stale.status_code == 409 and "2h" in stale.text and "14h" in stale.text
+    assert client.post(url, json={"base_sha": seen}, headers=auth).status_code == 409
+    assert blob(ctx, wiki, PROXMOX) == updated
+    renewed = client.post(url, json={"base_sha": info["sha"]}, headers=auth).json()
+    assert renewed["freshness"]["verified"] and renewed["freshness"]["reconfirmed"] == 0
+
+
+def test_a_legacy_review_needs_evidence_in_history(
+    db: Session, database: Database, ctx: Workspace, wiki: Wiki
+) -> None:
+    original = blob(ctx, wiki, PROXMOX)
+    legacy = f"---\nverified: {today(wiki).isoformat()}\n---\n{original}"
+    write(db, database, ctx, wiki, PROXMOX, legacy)
+    write(db, database, ctx, wiki, "import.md", legacy)
+    # Identical blob, different histories. The import has no recorded verification.
+    states = freshness.space_states(ctx, wiki.infra)
+    assert states[PROXMOX].is_verified and states["import.md"].state == "unknown"
+    assert states["import.md"].search_factor() == 1
+    amended = legacy.replace("2h", "18h")
+    write(db, database, ctx, wiki, PROXMOX, amended)
+    assert freshness.file_state(ctx, wiki.infra, PROXMOX, amended).state == "modified"
+    assert freshness.space_states(ctx, wiki.infra)[PROXMOX].state == "modified"

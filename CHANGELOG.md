@@ -11,14 +11,21 @@ of the target version.
 ## [Unreleased]
 
 Upgrading from 1.18.0 applies migration `0038`. Back up first. REST and MCP clients written
-for 1.18 keep working. When they correct a note without the `base_sha` they read, they get a
-warning (`X-Deprecated` header, `Warning:` line in MCP): 2.0 will require it.
+for 1.18 keep working. When they verify a page or correct a note without the `base_sha` they
+read, they get a warning (`X-Deprecated` header, `Warning:` line in MCP): 2.0 will require it.
 The worker counts the pages of the PDFs already indexed. Their text stays available meanwhile
 and their vectors are kept, so nothing is billed again unless the text itself changes.
 
 - Filing checks every attachment, keeps unfinished notes and gives each note a receipt. The
   agent can leave out a file without any information, with a reason shown in the receipt.
   The web editor preserves conflicting drafts and offers independent changes for approval.
+- Verification tracks the content reviewed. Reports stay open until explicitly resolved,
+  except when a client of 1.18 verifies a page without `base_sha`: they are closed, as before.
+  Weekly review emails list only overdue or reported pages, and can reach a fallback team.
+  Pages with `review_every: never` are listed for review only while a report is open. The
+  worker prepares the reviewed versions of the pages verified before 1.19, so that the first
+  search after a restart does not reread their history. In MCP, `verify_page` with a
+  `report_id` closes one report, or all of them; `read` and `pages_to_review` give the ids.
 - Folder and date filters apply before search cutoffs. Results say when matching pages are out
   of reach of paging; a mere next page is not reported. Paging through an MCP search no longer
   loses or repeats results.

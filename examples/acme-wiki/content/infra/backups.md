@@ -2,6 +2,7 @@
 owner: Hugo Bernard
 verified: 2026-10-01
 review_every: 1y
+verified_sha256: 09768d48a9d46d25188a2280bcbd4a55c52f0b559c5f550ce203573aa796f268
 ---
 # Backups
 

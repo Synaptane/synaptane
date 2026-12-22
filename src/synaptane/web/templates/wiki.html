@@ -11,11 +11,11 @@
 {% from "ui.html" import csrf_field, when, secret_confirm, file_input with context %}
 {% from "editor.html" import editor with context %}
 {# Page verification: discreet badge in the bar, detail in the ⋮ menu. #}
-{% macro verify_title(state, owner_name, modified) -%}
+{% macro verify_title(state, owner_name) -%}
 {%- if state.stale %}{{ _("To review since {date}", date=state.due.isoformat()) }} · {{ _("verified on {date}", date=state.verified.isoformat()) }}
 {%- else %}{{ _("Verified on {date}", date=state.verified.isoformat()) }}{% if state.due %} · {{ _("review on {date}", date=state.due.isoformat()) }}{% endif %}{% endif %}
 {%- if owner_name %} · {{ _("owner: {name}", name=owner_name) }}{% endif %}
-{%- if modified %} · {{ _("modified since") }}{% endif %}
+{%- if state.state == "modified" %} · {{ _("modified since it was verified") }}{% elif state.state == "unknown" %} · {{ _("Reviewed version unknown") }}{% endif %}
 {%- endmacro %}
 {% macro day(value) -%}<time datetime="{{ value.isoformat() }}T12:00" data-local="day">{{ value.isoformat() }}</time>{%- endmacro %}
 {% macro doc_menu() -%}
@@ -37,10 +37,10 @@
 <div class="topbar-doc">
   {% set v = verification %}
   {% if v and v.state.verified %}
-  <span class="verify-badge verify-{{ 'stale' if v.state.stale else 'ok' }}" title="{{ verify_title(v.state, v.owner_name, v.modified) }}" data-test="verify-badge">
-    {{ icon('clock' if v.state.stale else 'verified', 14) }}
-    <span class="verify-text" aria-hidden="true">{% if v.state.stale %}{{ _("To review since") }} {{ day(v.state.due) }}{% else %}{{ _("Verified on") }} {{ day(v.state.verified) }}{% if v.owner_name %} · {{ v.owner_name }}{% endif %}{% endif %}</span>
-    <span class="sr-only">{{ verify_title(v.state, v.owner_name, v.modified) }}</span>
+  <span class="verify-badge verify-{{ 'stale' if v.state.needs_review else 'ok' }}" title="{{ verify_title(v.state, v.owner_name) }}" data-test="verify-badge">
+    {{ icon('clock' if v.state.needs_review else 'verified', 14) }}
+    <span class="verify-text" aria-hidden="true">{% if v.modified %}{{ _("Modified since verification") }}{% elif v.state.state == 'unknown' and not v.state.stale %}{{ _("Reviewed version unknown") }}{% elif v.state.stale %}{{ _("To review since") }} {{ day(v.state.due) }}{% else %}{{ _("Verified on") }} {{ day(v.state.verified) }}{% if v.owner_name %} · {{ v.owner_name }}{% endif %}{% endif %}</span>
+    <span class="sr-only">{{ verify_title(v.state, v.owner_name) }}</span>
   </span>
   {% endif %}
   <span class="topbar-meta">{{ file.size|filesize }}{% if last_change %} · {{ _("modified on") }} <time datetime="{{ last_change.date }}" data-local="full">{{ last_change.date[:16].replace('T', ' ') }}</time> {{ _("by") }} {{ last_change.author.name }}{% endif %}</span>
@@ -49,16 +49,16 @@
   {% call doc_menu() %}
         {% if v %}
         <div class="verify-panel" data-test="verify-panel">
-          <p class="verify-state verify-{{ v.state.state }}">{{ icon('clock' if v.state.stale else 'verified' if v.state.verified else 'circle', 15) }}<span>{% if v.state.stale %}{{ _("To review since") }} {{ day(v.state.due) }}{% elif v.state.verified %}{{ _("Verified on") }} {{ day(v.state.verified) }}{% else %}{{ _("Never verified") }}{% endif %}</span></p>
+          <p class="verify-state verify-{{ "stale" if v.state.needs_review else v.state.state }}">{{ icon('clock' if v.state.needs_review else 'verified' if v.state.verified else 'circle', 15) }}<span>{% if v.modified %}{{ _("Modified since verification") }}{% elif v.state.state == 'unknown' and not v.state.stale %}{{ _("Reviewed version unknown") }}{% elif v.state.stale %}{{ _("To review since") }} {{ day(v.state.due) }}{% elif v.state.verified %}{{ _("Verified on") }} {{ day(v.state.verified) }}{% else %}{{ _("Never verified") }}{% endif %}</span></p>
           <p class="verify-details">
             {%- if v.owner_name %}{{ _("Owner: {name}", name=v.owner_name) }}{% else %}{{ _("No owner") }}{% endif %}
-            {%- if v.state.stale %} · {{ _("verified on") }} {{ day(v.state.verified) }}{% elif v.state.due %} · {{ _("review on") }} {{ day(v.state.due) }}{% endif %}
+            {%- if v.state.needs_review %} · {{ _("verified on") }} {{ day(v.state.verified) }}{% elif v.state.due %} · {{ _("review on") }} {{ day(v.state.due) }}{% endif %}
             {%- if v.state.period %} · {{ period_label(v.state.period) }}{% if v.state.reconfirmed %} ({{ _(pl(v.state.reconfirmed, "lengthened: verified again {n} time with no change", "lengthened: verified again {n} times with no change"), n=v.state.reconfirmed) }}){% elif v.state.inherited %} ({{ _("space setting") }}){% endif %}{% endif %}
             {%- if v.modified %} · <strong>{{ _("modified since it was verified") }}</strong>{% endif %}
           </p>
           {% if contribute %}
           <form class="verify-form" method="post" action="{{ home }}/-/verify">
-            {{ csrf_field() }}<input type="hidden" name="path" value="{{ file.path }}">
+            {{ csrf_field() }}<input type="hidden" name="path" value="{{ file.path }}"><input type="hidden" name="base_sha" value="{{ file.sha }}">
             <div class="field"><label for="verify-owner">{{ _("Owner") }}</label><input id="verify-owner" name="owner" value="{{ v.owner }}" list="verify-people" placeholder="{{ user.username }}" autocomplete="off" maxlength="120"><datalist id="verify-people">{% for name in v.people %}<option value="{{ name }}">{% endfor %}</datalist></div>
             <div class="field"><label for="verify-every">{{ _("Review") }}</label><select id="verify-every" name="review_every">
               <option value="" {% if not v.own %}selected{% endif %}>{{ _("Same as the space ({period})", period=period_label(v.default)) }}</option>
@@ -170,7 +170,7 @@
   <div class="card doc-listing">
     <ul class="file-list">
       {% for name, child in folder.folders.items() %}<li><a href="{{ page_url(child.path) }}">{{ ref('folder', 15) }}<span>{{ name }}</span></a><span class="muted">{{ _("folder") }}</span></li>{% endfor %}
-      {% for blob in folder.files[:folder_limit] if blob.path != index %}{% set st = states.get(blob.path) if states else none %}<li><a href="{{ page_url(blob.path) }}">{{ file_icon(blob.path, 15) }}<span>{{ blob.path.rsplit('/', 1)[-1] }}</span>{% if st and st.verified %}<span class="verify-mark verify-{{ 'stale' if st.stale else 'ok' }}" title="{{ verify_title(st, owner_label(st.owner), false) }}">{{ icon('clock' if st.stale else 'verified', 13) }}<span class="sr-only">{{ _("to review") if st.stale else _("verified") }}</span></span>{% endif %}</a><span class="muted">{{ blob.size|filesize }}</span></li>{% endfor %}
+      {% for blob in folder.files[:folder_limit] if blob.path != index %}{% set st = states.get(blob.path) if states else none %}<li><a href="{{ page_url(blob.path) }}">{{ file_icon(blob.path, 15) }}<span>{{ blob.path.rsplit('/', 1)[-1] }}</span>{% if st and st.verified %}<span class="verify-mark verify-{{ 'stale' if st.needs_review else 'ok' }}" title="{{ verify_title(st, owner_label(st.owner)) }}">{{ icon('clock' if st.needs_review else 'verified', 13) }}<span class="sr-only">{{ _("to review") if st.needs_review else _("verified") }}</span></span>{% endif %}</a><span class="muted">{{ blob.size|filesize }}</span></li>{% endfor %}
       {% if folder.files|length > folder_limit %}<li class="muted">{{ _("… and {count} more files: use search.", count=folder.files|length - folder_limit) }}</li>{% endif %}
     </ul>
   </div>
@@ -178,19 +178,33 @@
   <p class="empty">{{ _("This folder is empty.") }}</p>
   {% endif %}
 
+  {% elif view == 'review_diff' %}
+  <h1>{{ _("Changes since you opened the page") if outdated else _("Changes since verification") }}</h1>
+  {% if outdated %}<p class="notice notice-warning">{{ _("The page changed. Review the differences and verify the new version.") }}</p>{% endif %}
+  {% if diff_lines is none %}<p class="muted">{{ _("The reference is unavailable in the last 50 changes. Reread the whole page.") }}</p>
+  {% elif diff_lines %}<pre class="diff" data-test="review-diff">{% for kind, line in diff_lines %}<span class="diff-{{ kind }}">{{ line }}</span>{% endfor %}</pre>{% endif %}
+  <a class="button button-primary" href="{{ page_url(path) }}">{{ _("Read current version") }}</a>
+
   {% elif view == 'file' %}
+  {% if verification and verification.state.state in ('modified', 'unknown') %}
+  <p class="notice notice-warning" data-test="verification-warning">
+    {% if verification.modified %}{{ _("Modified since verification") }} · <a href="{{ home }}/-/review-diff/{{ file.path|pathurl }}">{{ _("Changes since verification") }}</a>
+    {% else %}{{ _("Reviewed version unknown") }} · {{ _("Reread this page before relying on it.") }}{% endif %}
+  </p>
+  {% endif %}
   {% if not has_title %}<h1 class="sr-only">{{ title }}</h1>{% endif %}
   {% if reports %}
   <div class="notice notice-warning report-notice" role="status" data-test="page-reports">
-    <p><strong>{{ _(pl(reports|length, "Reported as outdated", "Reported as outdated by {n} people"), n=reports|length) }}</strong>{% if contribute %} · {{ _("Reread it, then “Mark as verified” (⋮ menu) closes the reports.") }}{% endif %}</p>
+    <p><strong>{{ _(pl(reports|length, "Reported as outdated", "Reported as outdated by {n} people"), n=reports|length) }}</strong>{% if contribute %} · {{ _("Close each report after checking it. Verifying the page leaves reports open.") }}{% endif %}</p>
     <ul>
       {% for r in reports %}
-      <li>{{ r.by or _("a former member") }} · <time datetime="{{ r.at.isoformat() }}" data-local="date">{{ r.at.strftime('%Y-%m-%d') }}</time> · {{ _("“{reason}”", reason=r.reason) }}
+      <li id="report-{{ r.id }}">{{ r.by or _("a former member") }} · <time datetime="{{ r.at.isoformat() }}" data-local="date">{{ r.at.strftime('%Y-%m-%d') }}</time> · {{ _("“{reason}”", reason=r.reason) }}
+        {% if contribute %}<form class="report-withdraw" method="post" action="{{ home }}/-/report/close">{{ csrf_field() }}<input type="hidden" name="path" value="{{ file.path }}"><input type="hidden" name="report_id" value="{{ r.id }}"><button class="button button-small" type="submit" name="action" value="close" data-test="close-report">{{ _("Close report") }}</button></form>{% endif %}
         {% if r.by_id == user.id %}<form class="report-withdraw" method="post" action="{{ home }}/-/report/close">{{ csrf_field() }}<input type="hidden" name="path" value="{{ file.path }}"><button class="button button-small button-quiet" type="submit" name="action" value="withdraw">{{ _("Withdraw") }}</button></form>{% endif %}
       </li>
       {% endfor %}
     </ul>
-    {% if contribute %}<form method="post" action="{{ home }}/-/report/close" data-confirm="{{ _('Dismiss these reports? The page stays as it is, not verified.') }}">{{ csrf_field() }}<input type="hidden" name="path" value="{{ file.path }}"><button class="button button-small" type="submit" name="action" value="dismiss" data-test="dismiss-reports">{{ _("Dismiss: the page still holds") }}</button></form>{% endif %}
+    {% if contribute %}<form method="post" action="{{ home }}/-/report/close" data-confirm="{{ _('Dismiss these reports? The page stays as it is, not verified.') }}">{{ csrf_field() }}<input type="hidden" name="path" value="{{ file.path }}"><button class="button button-small" type="submit" name="action" value="dismiss" data-test="dismiss-reports">{{ _("Dismiss all reports") }}</button></form>{% endif %}
   </div>
   {% endif %}
   <div class="doc-layout{% if toc %} with-toc{% endif %}">

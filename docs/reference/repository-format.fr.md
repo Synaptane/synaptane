@@ -71,7 +71,7 @@ serveur, et reconstruit par `synaptane reindex`. Détails :
   encadré ne se replie pas.
 - **Diagrammes** : un bloc de code ` ```mermaid ` est dessiné à la lecture. S'il ne peut pas
   l'être, le code reste affiché. Le dessin se fait dans le navigateur, dans un cadre isolé.
-- **Front matter** : facultatif. Synaptane lit trois champs de vérification ; les autres
+- **Front matter** : facultatif. Synaptane lit cinq champs de vérification ; les autres
   champs sont gardés tels quels (les propriétés d'une ligne de base Notion, par exemple, que
   l'[import](../guide/wiki.fr.md#depuis-notion) y écrit).
 
@@ -80,17 +80,15 @@ serveur, et reconstruit par `synaptane reindex`. Détails :
 owner: ada            # identifiant d'un compte, ou nom libre
 verified: 2026-10-03  # date de la dernière vérification
 review_every: 6m      # 90d, 12w, 6m, 1y ; absent : celle de l'espace ; never : jamais
+verified_sha256: …    # empreinte du texte relu
 reconfirmed: 1        # vérifiée de nouveau sans changement : périodicité doublée (écrit par Synaptane)
 ---
 # Procédure de bascule
 ```
 
-Une page est **vérifiée** (une date, et l'échéance pas encore atteinte), **à revoir**
-(échéance passée) ou **jamais vérifiée**. Chaque vérification sans changement depuis la
-précédente double la périodicité (`reconfirmed`, jusqu'à deux ans). Un commit qui ne change que ces champs n'est pas
-signalé au rangement, et les agents IA ne peuvent ni les changer ni les effacer en réécrivant
-une page : seuls **Marquer comme vérifiée** (web), `verify_page` (MCP) ou l'API REST le font.
-Voir [Vérifier une page](../guide/wiki.fr.md#vérifier-une-page).
+Une vérification s’applique au texte relu. Le badge reste vert si le contenu correspond
+à l’empreinte et que la date de revue n’est pas passée. Les champs ci-dessus sont conservés
+lors des réécritures par les assistants. Voir [Fonctionnement et compatibilité](../guide/review.fr.md).
 
 ## `.synaptane/vocation.md`
 

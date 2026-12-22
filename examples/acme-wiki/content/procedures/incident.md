@@ -2,6 +2,7 @@
 owner: Claire Martin
 verified: 2026-09-15
 review_every: 1y
+verified_sha256: 07e43262a92aacb583a2580d48aab4ecb68e248ce8dcfed1f0b647137866ca8d
 ---
 # Incident
 

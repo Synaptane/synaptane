@@ -27,6 +27,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 from synaptane.core import tables as tables_of_pages
 from synaptane.core.access import Action, require
@@ -165,6 +166,7 @@ def space_health(actor: Actor, ws: Workspace, space: Space, months: int = STALE_
         months,
         review_every=space.review_every or "",
         today=freshness.today_for(space),
+        references=freshness.references_file(ws, space.id),
     )
 
 
@@ -175,9 +177,11 @@ def analyze(
     *,
     review_every: str = "",
     today: date | None = None,
+    references: Path | None = None,
 ) -> Health:
     """Wiki health at the last commit. `review_every`: default verification interval of the
-    space; `today`: today's date (in the space's time zone)."""
+    space; `today`: today's date (in the space's time zone); `references`: see
+    `freshness.page_metas`."""
     months = max(1, min(int(months), 120))
     head = repo.head()
     if head is None:
@@ -192,7 +196,7 @@ def analyze(
             stale.append(StalePage(page, date))
     stale.sort(key=lambda s: (datetime.fromisoformat(s.date), s.path))
     day = today or (now or datetime.now(UTC)).date()
-    states = freshness.states(repo, review_every, day)
+    states = freshness.states(repo, review_every, day, saved=references)
     due = sorted(
         (
             DuePage(path, state.owner, state.verified.isoformat(), state.due.isoformat())

@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import PurePosixPath
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import (
@@ -157,18 +158,14 @@ PERIODS = ("1m", "3m", "6m", "1y", "2y", "never")  # choices offered on the page
 
 
 def _verification(
-    page: Page, actor: Actor, space: Space, file: content.File, last: object
+    page: Page, actor: Actor, space: Space, file: content.File
 ) -> dict[str, object] | None:
     """What the page shows of its verification: state, owner, due date, and what is needed to
     mark it verified. None for a file that is not a Markdown page."""
     if file.kind != "markdown" or file.text is None:
         return None
-    state = freshness.of_text(file.text, space.review_every or "", freshness.today_for(space))
+    state = freshness.file_state(page.workspace, space, file.path, file.text)
     meta = freshness.read_meta(file.text)
-    modified = False
-    date, subject = getattr(last, "date", ""), getattr(last, "subject", "")
-    if state.verified is not None and date and date[:10] > state.verified.isoformat():
-        modified = not subject.startswith(freshness.VERIFICATION_SUBJECTS)
     people: list[str] = []
     if page.can_contribute(actor, space):
         # Those given access on purpose: added to the space, or through one of their groups.
@@ -180,7 +177,7 @@ def _verification(
         "state": state,
         "owner": state.owner,
         "owner_name": owner_label(page, state.owner),
-        "modified": modified,
+        "modified": state.state == "modified",
         "default": space.review_every or "",
         "own": own,
         "choices": choices,
@@ -312,7 +309,7 @@ def wiki_page(
         pdf_page=pdf_page if pdf and 0 < pdf_page <= pdf.total else 0,
         pdf_too_large=file.size > extraction.MAX_SOURCE,
         backlinks=backlinks,
-        verification=_verification(page, actor, space, file, last),
+        verification=_verification(page, actor, space, file),
         related_url=related_url,
         reports=(
             reports.open_reports(page.db, actor, space, file.path)
@@ -950,6 +947,58 @@ def wiki_move(
     return redirect(url, page, message, count=len(updated), pages=shown)
 
 
+@router.get("/o/{org_slug}/{space_slug}/-/review-diff/{path:path}", response_class=HTMLResponse)
+def wiki_review_diff(page: WebPage, org_slug: str, space_slug: str, path: str) -> Response:
+    actor = page.user_actor()
+    space = find_space(page, actor, org_slug, space_slug)
+    return _review_diff(page, actor, space, path)
+
+
+def _review_diff(
+    page: Page, actor: Actor, space: Space, path: str, base_sha: str | None = None
+) -> Response:
+    """Compare with either the displayed blob or the reviewed text, within its history."""
+    file = content.read_file(actor, page.workspace, space, path)
+    repo = page.workspace.local_repository(space)
+    reference = ""
+    if base_sha is None:
+        saved = freshness.references_file(page.workspace, space.id)
+        meta = freshness.page_metas(repo, saved=saved).get(file.path)
+        reference = meta.reference if meta else ""
+    lines = None
+    if file.text is not None and (base_sha or reference):
+        for sha, old in freshness.history_texts(repo, file.path):
+            if base_sha:
+                if sha != base_sha:
+                    continue
+                before, after = old, file.text
+            else:
+                if freshness.fingerprint(old) != reference:
+                    continue
+                before = freshness.without_verification(old)
+                after = freshness.without_verification(file.text)
+            patch = difflib.unified_diff(before.splitlines(True), after.splitlines(True))
+            lines = [
+                (
+                    "add" if line.startswith("+") else "del" if line.startswith("-") else "ctx",
+                    line.rstrip("\r\n"),
+                )
+                for i, line in enumerate(patch)
+                if i >= 2
+            ]
+            break
+    return _wiki(
+        page,
+        actor,
+        space,
+        file.path,
+        status_code=409 if base_sha else 200,
+        view="review_diff",
+        outdated=bool(base_sha),
+        diff_lines=lines,
+    )
+
+
 @router.post("/o/{org_slug}/{space_slug}/-/verify")
 def wiki_verify(
     page: WebPage,
@@ -960,6 +1009,7 @@ def wiki_verify(
     owner: Annotated[str, Form()] = "",
     review_every: Annotated[str, Form()] = "",
     action: Annotated[str, Form()] = "verify",
+    base_sha: Annotated[str | None, Form()] = None,
 ) -> Response:
     """The "Mark as verified" action (contributor); `action=save`: only the owner and the
     cadence. A commit that touches only the page's front matter."""
@@ -977,8 +1027,12 @@ def wiki_verify(
             owner=owner,
             review_every=review_every,
             verify=verify,
+            base_sha=base_sha,
         )
     except SynaptaneError as error:
+        if error.code == ErrorCode.CONFLICT and base_sha:
+            page.db.rollback()
+            return _review_diff(page, actor, space, path, base_sha)
         return failure(page_url(space, path), page, error)
     state = result.freshness
     if verify and state.reconfirmed and state.due:
@@ -1012,7 +1066,7 @@ def wiki_report(
     return redirect(
         page_url(space, path),
         page,
-        "Page reported as outdated: everyone sees it until someone verifies it.",
+        "Page reported as outdated. The report stays visible until closed.",
     )
 
 
@@ -1024,18 +1078,32 @@ def wiki_report_close(
     csrf: Csrf,
     path: Annotated[str, Form()],
     action: Annotated[str, Form()] = "withdraw",
+    report_id: Annotated[UUID | None, Form()] = None,
 ) -> Response:
-    """Withdraw one's own report, or dismiss them all (contributor)."""
+    """Withdraw one’s own report or close one or all as a contributor."""
     actor = page.check_csrf(csrf)
     space = find_space(page, actor, org_slug, space_slug)
-    dismiss = action == "dismiss"
+    if action == "close" and not report_id:
+        raise invalid("Select a report to close.")
+    dismiss = action in ("close", "dismiss")
     try:
         reports.resolve(
-            page.db, actor, space, path, reports.DISMISSED if dismiss else reports.WITHDRAWN
+            page.db,
+            actor,
+            space,
+            path,
+            reports.DISMISSED if dismiss else reports.WITHDRAWN,
+            report_id=report_id,
         )
     except SynaptaneError as error:
         return failure(page_url(space, path), page, error)
-    message = "Report dismissed." if dismiss else "Your report is withdrawn."
+    message = (
+        "Report closed."
+        if report_id and dismiss
+        else "Report dismissed."
+        if dismiss
+        else "Your report is withdrawn."
+    )
     return redirect(page_url(space, path), page, message)
 
 

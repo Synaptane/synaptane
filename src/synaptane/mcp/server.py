@@ -58,7 +58,7 @@ from synaptane.mcp.kit import (
 from synaptane.mcp.kit import relative as _relative
 from synaptane.mcp.oauth import SCOPE, SynaptaneOAuthProvider, token_identity
 from synaptane.services import content as files
-from synaptane.services import deposits, freshness, load_actor, spaces, team_prompts
+from synaptane.services import deposits, freshness, load_actor, reports, spaces, team_prompts
 from synaptane.services import search as search_service
 from synaptane.services.inbox import InboxItem
 from synaptane.services.workspace import Workspace
@@ -103,7 +103,8 @@ Good practices:
 - Trust: prefer verified pages (`verified`); say when one is due for review (`stale`) or
   `reported_outdated` by its readers: it may be outdated. A page last written by an AI (`ai`
   in its last change) and not verified since deserves more caution than one a person wrote
-  or checked. `verify_page` marks a page verified, only if the user confirms.
+  or checked. `verify_page` marks a page verified, or closes a report (`report_id`), only if
+  the user confirms.
 - To record information (decision, procedure, meeting notes, finding): a short addition that
   obviously belongs to one existing page can go there directly (`edit_page`, keeping what is
   there). Otherwise (no obvious page, several pages concerned, a longer piece), use
@@ -632,17 +633,32 @@ def build_mcp(settings: Settings, database: Database, ws: Workspace) -> MCPServe
     def verify_page(
         space: SpaceArg,
         path: PathArg,
+        base_sha: Annotated[str, Field(description="sha the user reviewed, from read")] = "",
         owner: Annotated[str, Field(description="Owner; empty: unchanged")] = "",
         review_every: Annotated[
             str,
             Field(description="90d, 6m, 1y, never or default (space's); empty: unchanged"),
         ] = "",
+        report_id: Annotated[
+            str,
+            Field(
+                description="Instead: close this report (id from read; or all), once the "
+                "user confirms"
+            ),
+        ] = "",
     ) -> str:
         """Marks a page as verified today (contributor), only if the user confirms it is
-        accurate and up to date. Without an owner, it becomes the user's."""
+        accurate and up to date. Always pass base_sha: reports then stay open."""
         path = _relative(path)
         with call() as c:
             found = space_of(c, space)
+            if report_id.strip():
+                if owner.strip() or review_every.strip():
+                    raise ToolError(
+                        "`report_id` only closes a report: change the owner or the review "
+                        "interval in a call without it."
+                    )
+                return _close_report(c, found, path, report_id.strip())
             result = freshness.verify_page(
                 c.session,
                 c.database,
@@ -650,6 +666,8 @@ def build_mcp(settings: Settings, database: Database, ws: Workspace) -> MCPServe
                 c.ws,
                 found,
                 path,
+                base_sha=base_sha,
+                allow_unread=True,
                 owner=owner.strip() or None,
                 review_every=(
                     None
@@ -667,7 +685,8 @@ def build_mcp(settings: Settings, database: Database, ws: Workspace) -> MCPServe
                 + (f", review due {state.due.isoformat()}" if state.due else ", no review date")
                 + "."
             )
-            return answer if result.commit else answer + " (already up to date: no commit)"
+            answer = answer if result.commit else answer + " (already up to date: no commit)"
+            return f"{answer}\nWarning: {result.warning}" if result.warning else answer
 
     @server.tool(title="Move a file", annotations=CHANGES, structured_output=False)
     def move(
@@ -748,6 +767,22 @@ def build_mcp(settings: Settings, database: Database, ws: Workspace) -> MCPServe
             return f"Restored. sha: {saved.sha}" + files.broken_links_in(c.actor, c.ws, found, path)
 
     return server
+
+
+def _close_report(c: Call, space: Space, path: str, report_id: str) -> str:
+    """Closes one open report of a page, or all of them; the page is not verified."""
+    try:
+        chosen = None if report_id == "all" else UUID(report_id)
+    except ValueError:
+        raise ToolError(
+            '`report_id`: the id of an open report, given by read or pages_to_review, or "all".'
+        ) from None
+    count = reports.resolve(c.session, c.actor, space, path, reports.DISMISSED, report_id=chosen)
+    left = len(reports.open_reports(c.session, c.actor, space, path))
+    return (
+        f"Reports closed: {count}, {left} still open. The page itself was not verified: call "
+        "verify_page without report_id if the user confirms it."
+    )
 
 
 def _missing(space: Space, path: str, text: str, old: str) -> str:

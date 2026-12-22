@@ -97,6 +97,8 @@ def test_reading_is_tolerant() -> None:
 
 def test_states() -> None:
     def state(text: str, default: str = "") -> Freshness:
+        if read_meta(text).verified:
+            text = update_front_matter(text, {freshness.DIGEST: freshness.fingerprint(text)})
         return of_text(text, default, TODAY)
 
     never = state("# Page\n")
@@ -245,6 +247,7 @@ def test_reconfirmed_pages_wait_longer() -> None:
     ]
     assert str(Period(3, "y").stretched(2)) == "3y"  # already longer: kept
     text = "---\nverified: 2026-01-01\nreview_every: 6m\nreconfirmed: 1\n---\n# P\n"
+    text = update_front_matter(text, {freshness.DIGEST: freshness.fingerprint(text)})
     state = of_text(text, "", TODAY)
     assert (state.period, state.reconfirmed, state.due) == ("1y", 1, date(2027, 1, 1))
     assert read_meta(text.replace("reconfirmed: 1", "reconfirmed: oui")).reconfirmed == 0
@@ -253,3 +256,24 @@ def test_reconfirmed_pages_wait_longer() -> None:
     # An AI agent can no more lengthen the interval than verify a page.
     forged, fixed = keep_verification(text, text.replace("reconfirmed: 1", "reconfirmed: 9"))
     assert fixed and "reconfirmed: 1\n" in forged
+
+
+def test_digest_covers_meaningful_markdown_and_excludes_tracking() -> None:
+    plain = "---\ntitle: Nightly backup\n---\n# Run\n\n    command\n"
+    reviewed = update_front_matter(
+        plain,
+        {"verified": TODAY.isoformat(), freshness.DIGEST: freshness.fingerprint(plain)},
+    )
+    changed_owner = update_front_matter(reviewed, {"owner": "bob", "review_every": "3m"})
+    assert of_text(changed_owner.replace("\n", "\r\n"), "", TODAY).is_verified
+    for new in (
+        changed_owner.replace("    command", "command"),
+        changed_owner.replace("Nightly", "Weekly"),
+    ):
+        state = of_text(new, "", TODAY)
+        assert state.state == "modified" and state.verified == TODAY
+        assert state.needs_review and not state.is_verified
+    malformed = update_front_matter(reviewed, {freshness.DIGEST: "incomplete"})
+    assert of_text(malformed, "", TODAY).state == "unknown"
+    forged = update_front_matter(reviewed, {freshness.DIGEST: "a" * 64})
+    assert keep_verification(reviewed, forged) == (reviewed, True)

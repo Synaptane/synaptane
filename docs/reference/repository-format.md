@@ -69,7 +69,7 @@ server's cache, and rebuilt by `synaptane reindex`. Details:
   included, and a callout cannot be folded.
 - **Diagrams**: a ` ```mermaid ` code block is drawn as a diagram when reading. If it cannot be
   drawn, the code stays on the page. The drawing happens in your browser, in an isolated frame.
-- **Front matter**: optional. Synaptane reads three verification fields; other fields are
+- **Front matter**: optional. Synaptane reads five verification fields; other fields are
   kept as they are (the properties of a Notion database row, for instance, written there by
   the [import](../guide/wiki.md#from-notion)).
 
@@ -78,17 +78,15 @@ server's cache, and rebuilt by `synaptane reindex`. Details:
 owner: ada            # account username, or a free-form name
 verified: 2026-10-03  # date of the last verification
 review_every: 6m      # 90d, 12w, 6m, 1y; absent: the space's period; never: never
+verified_sha256: …    # digest of the reviewed text
 reconfirmed: 1        # verified again with no change: period doubled (written by Synaptane)
 ---
 # Failover procedure
 ```
 
-A page is **verified** (a date, and the review date not yet reached), **due for review** (the
-review date has passed) or **never verified**. Each verification with no change since the
-previous one doubles the period (`reconfirmed`, up to two years). A commit that only changes these fields is not
-reported to the tidy-up, and AI agents cannot change or remove them by rewriting a page: only
-**Mark as verified** (web), `verify_page` (MCP) or the REST API do. See
-[Verify a page](../guide/wiki.md#verify-a-page).
+A verification covers the reviewed text. A green badge requires matching content and a
+current verification. Assistants preserve these fields when rewriting a page.
+See [Verify a page](../guide/wiki.md#verify-a-page).
 
 ## `.synaptane/vocation.md`
 
