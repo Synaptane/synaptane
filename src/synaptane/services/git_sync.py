@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -433,7 +433,10 @@ def _set_aside(
     """Backs up the local branch (bundle) and lists the files changed since `base`."""
     carried = repo.local_changes(base, CARRIED)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    bundle = repo.bundle(recovery_dir / f"{stamp}.bundle") if carried else None
+    destination = recovery_dir / f"{stamp}.bundle"
+    if destination.exists():
+        destination = recovery_dir / f"{stamp}-{uuid4().hex}.bundle"
+    bundle = repo.bundle(destination) if carried else None
     return carried, Recovery(reason, str(bundle) if bundle else None)
 
 

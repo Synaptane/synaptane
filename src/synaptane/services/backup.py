@@ -8,6 +8,9 @@ A `.tar.gz` archive contains:
 - `repos/`: the local copies of the repositories, unless `--without-repos`. The contents are
   also on the remote repositories; the local copies keep what has not been pushed yet.
 
+- recovery bundles in recuperation/ with a SHA-256 inventory, unless excluded. That folder is
+  sorted by hand: whatever else is in it is left out and reported, and never costs the backup.
+
 Text extracted from PDFs and images is not backed up: it is rebuilt from Git. Neither are the
 logins of subscription CLIs (Claude Code, Codex): they are redone.
 """
@@ -18,13 +21,15 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
 import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -45,11 +50,210 @@ from synaptane.storage.db import APP_NAME, Database, known_revision, upgrade
 from synaptane.storage.models import Organization, Space, User
 
 FORMAT = 1
+MANIFEST = "manifest.json"
+LOCK = ".backup.lock"  # in the data folder, shared by the containers (app, worker)
 DUMP = "database.dump"
 KEY = "master.key"
 REPOS = "repos"
-MANIFEST = "manifest.json"
-LOCK = ".backup.lock"  # in the data folder, shared by the containers (app, worker)
+RECOVERY = "recuperation"
+_BUNDLE = re.compile(
+    r"recuperation/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/[0-9]{8}T[0-9]{6}Z(?:-[0-9a-f]+)?\.bundle"
+)
+
+
+LEFT_OUT_SHOWN = 5  # names in a warning; the others are only counted
+
+
+def _children(folder: Path) -> list[Path] | None:
+    """Entries of a folder; None for a link, a file, or a folder that cannot be read."""
+    try:
+        return None if folder.is_symlink() else sorted(folder.iterdir())
+    except OSError:
+        return None
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def _scan(root: Path) -> tuple[list[str], list[str]]:
+    """Names of the recovery bundles, and of whatever else the folder holds (other name, link,
+    folder, unreadable). Contents are not read, links are not followed."""
+    top = root / RECOVERY
+    if not os.path.lexists(top):
+        return [], []
+    spaces = _children(top)
+    if spaces is None:
+        return [], [RECOVERY]
+    bundles: list[str] = []
+    others: list[str] = []
+    for space in spaces:
+        files = _children(space)
+        if files is None:
+            others.append(space.relative_to(root).as_posix())
+            continue
+        for path in files:
+            name = path.relative_to(root).as_posix()
+            if name.endswith(".bundle.lock"):
+                continue  # Git is writing a bundle: it gets its name once complete
+            known = _BUNDLE.fullmatch(name) is not None and _is_file(path)
+            (bundles if known else others).append(name)
+    return bundles, others
+
+
+def _open_bundle(root: Path, name: str) -> io.BufferedReader:
+    """Opens a bundle one folder at a time, refusing links: a folder replaced by a link since
+    it was listed must not lead out of the data folder. Raises OSError."""
+    *folders, file = name.split("/")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for folder in folders:
+            inner = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = inner
+        # O_NONBLOCK: opening a named pipe would wait for a writer.
+        opened = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(os.fstat(opened).st_mode):
+        os.close(opened)
+        raise OSError(f"Not a regular file: {name}")
+    return os.fdopen(opened, "rb")
+
+
+class _Digested:
+    """Stream whose digest is that of the bytes actually read."""
+
+    def __init__(self, stream: IO[bytes]) -> None:
+        self.stream, self.digest = stream, hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self.stream.read(size)
+        self.digest.update(chunk)
+        return chunk
+
+
+def _add_bundles(archive: tarfile.TarFile, root: Path) -> tuple[dict[str, str], list[str]]:
+    """Adds the recovery bundles. Returns the digests of what was written, for the manifest,
+    and the names left out: unexpected, or lost or unreadable when their turn came."""
+    names, left_out = _scan(root)
+    written: dict[str, str] = {}
+    for name in names:
+        try:
+            stream = _open_bundle(root, name)
+        except OSError:
+            left_out.append(name)
+            continue
+        with stream:
+            # Not `archive.add`: it would write a hard link (`cp -l`) as a link, refused by
+            # `_check_member`.
+            entry = tarfile.TarInfo(name)
+            entry.mode = 0o600
+            # Read once in full before: nothing can be taken back from the archive once the
+            # header is written. After that, only a file cut short meanwhile fails the backup.
+            try:
+                while chunk := stream.read(1 << 20):
+                    entry.size += len(chunk)
+                entry.mtime = int(os.fstat(stream.fileno()).st_mtime)
+                stream.seek(0)
+            except OSError:
+                left_out.append(name)
+                continue
+            content = _Digested(stream)
+            archive.addfile(entry, content)
+            written[name] = content.digest.hexdigest()
+    return written, left_out
+
+
+def left_out_next(settings: Settings) -> list[str]:
+    """What the next backup would leave out of the recovery folder (contents not read)."""
+    if not settings.backup_recovery:
+        return []
+    names, left_out = _scan(settings.data_dir)
+    for name in names:
+        try:
+            _open_bundle(settings.data_dir, name).close()
+        except OSError:
+            left_out.append(name)
+    return left_out
+
+
+def left_out_names(names: Sequence[str]) -> str:
+    """Names for a log, an email or a page: the first ones, then how many more. They were typed
+    by hand: control characters and bytes that are not UTF-8 are replaced, long ones are cut."""
+    shown = []
+    for name in names[:LEFT_OUT_SHOWN]:
+        text = "".join(c if c.isprintable() else "?" for c in name)
+        shown.append(text if len(text) <= 160 else text[:159] + "…")
+    more = len(names) - len(shown)
+    return ", ".join(shown) + (f" (+{more})" if more else "")
+
+
+LEFT_OUT_ADVICE = (
+    f"Only readable files named by Synaptane ({RECOVERY}/<space id>/<date>T<time>Z.bundle) are "
+    "backed up, and links are never followed: give each one its name back, or move it out of "
+    f"{RECOVERY}/."
+)
+
+
+def left_out_warning(names: Sequence[str]) -> str:
+    entries = "1 entry" if len(names) == 1 else f"{len(names)} entries"
+    are = "is" if len(names) == 1 else "are"
+    return (
+        f"{entries} of {RECOVERY}/ (data folder) {are} not backed up: "
+        f"{left_out_names(names)}. {LEFT_OUT_ADVICE}"
+    )
+
+
+def _bundles(root: Path) -> dict[str, str]:
+    """Digests of the bundles of an unpacked archive. Strict: it holds nothing else."""
+    names, others = _scan(root)
+    if others:
+        raise BackupError(f"Unexpected recovery bundle: {left_out_names(others)}")
+    found = {}
+    for name in names:
+        with _open_bundle(root, name) as stream:
+            found[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return found
+
+
+def _missing_bundles(root: Path, recovery: dict[str, str]) -> list[str]:
+    """Bundles of an archive to put in the data folder: those it does not have yet. Whatever
+    else the folder holds stays as it is. A different file under the same name (or a link, even
+    of a folder) is refused: a local branch is never replaced in silence."""
+    missing = []
+    for name, digest in recovery.items():
+        try:
+            with _open_bundle(root, name) as stream:
+                same = hashlib.file_digest(stream, "sha256").hexdigest() == digest
+        except FileNotFoundError:
+            missing.append(name)
+            continue
+        except OSError:
+            same = False
+        if not same:
+            raise BackupError(
+                f"Conflicting local recovery bundle: {name}. Move it out of {RECOVERY}/ (data "
+                "folder), then run again."
+            )
+    return missing
+
+
+def _check_bundles(manifest: dict[str, Any], found: dict[str, str]) -> None:
+    if manifest.get("recovery", {}) != found:
+        raise BackupError("Missing or damaged recovery bundle.")
+
+
+def _check_member(member: tarfile.TarInfo) -> None:
+    if member.issym() or member.islnk():
+        raise BackupError(f"Unexpected archive entry: {member.name}")
+    if member.name.split("/", 1)[0] in (MANIFEST, DUMP, KEY, REPOS):
+        return
+    if not member.isfile() or not _BUNDLE.fullmatch(member.name):
+        raise BackupError(f"Unexpected archive entry: {member.name}")
 
 
 @contextmanager
@@ -149,6 +353,7 @@ class BackupInfo:
     repos: bool
     key: bool
     users: int = 0
+    left_out: tuple[str, ...] = ()  # entries of the recovery folder not in the archive
 
 
 def backup(
@@ -203,7 +408,13 @@ def backup(
             env,
             settings.backup_timeout_minutes,
         )
+        recovery: dict[str, str] = {}
+        left_out: list[str] = []
         with tarfile.open(fileobj=output, mode="w|gz") as archive:
+            # Before the manifest, which names exactly the bundles written.
+            if with_repos and settings.backup_recovery:
+                recovery, left_out = _add_bundles(archive, settings.data_dir)
+            manifest["recovery"] = recovery
             data = json.dumps(manifest, indent=2).encode()
             entry = tarfile.TarInfo(MANIFEST)
             entry.size, entry.mtime, entry.mode = len(data), int(datetime.now().timestamp()), 0o600
@@ -219,7 +430,11 @@ def backup(
                     filter=lambda entry: None if entry.issym() or entry.islnk() else entry,
                 )
     return BackupInfo(
-        spaces=counts["spaces"], repos=with_repos, key=with_key, users=counts["users"]
+        spaces=counts["spaces"],
+        repos=with_repos,
+        key=with_key,
+        users=counts["users"],
+        left_out=tuple(left_out),
     )
 
 
@@ -241,16 +456,21 @@ def verify(settings: Settings, archive: Path) -> dict[str, Any]:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="verify-", dir=settings.data_dir) as scratch:
         dump = Path(scratch) / DUMP
+        found: dict[str, str] = {}
         manifest: dict[str, Any] | None = None
         try:
             with tarfile.open(archive, mode="r|gz") as tar:
                 for member in tar:
-                    if member.name.split("/", 1)[0] not in (MANIFEST, DUMP, KEY, REPOS):
-                        raise BackupError(f"Unexpected archive entry: {member.name}")
+                    _check_member(member)
                     payload = tar.extractfile(member) if member.isfile() else None
                     if payload is None:
                         continue
-                    if member.name == MANIFEST:
+                    if member.name.startswith(RECOVERY + "/"):
+                        digest = hashlib.sha256()
+                        while chunk := payload.read(1 << 20):
+                            digest.update(chunk)
+                        found[member.name] = digest.hexdigest()
+                    elif member.name == MANIFEST:
                         manifest = json.loads(payload.read())
                     elif member.name == DUMP:
                         with dump.open("wb") as out:
@@ -261,6 +481,7 @@ def verify(settings: Settings, archive: Path) -> dict[str, Any]:
             raise BackupError(f"Unreadable archive ({archive.name}): {error}") from None
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
             raise BackupError("Incomplete archive: manifest missing or unknown format.")
+        _check_bundles(manifest, found)
         if not dump.is_file():
             raise BackupError("Incomplete archive: database dump missing.")
         # Without a database connection. Stronger than `pg_restore --list`, which only reads the
@@ -285,9 +506,7 @@ def _unpacked(source: IO[bytes], into: Path) -> Iterator[dict[str, Any]]:
     """Unpacks the archive (streamed read: works from standard input)."""
     with tarfile.open(fileobj=source, mode="r|gz") as archive:
         for member in archive:
-            top = member.name.split("/", 1)[0]
-            if top not in (MANIFEST, DUMP, KEY, REPOS):
-                raise BackupError(f"Unexpected archive entry: {member.name}")
+            _check_member(member)
             # "data" filter: no absolute path, no escape from the directory, no special file.
             archive.extract(member, into, filter="data")
     try:
@@ -296,6 +515,7 @@ def _unpacked(source: IO[bytes], into: Path) -> Iterator[dict[str, Any]]:
         raise BackupError("This file is not a Synaptane backup.") from None
     if manifest.get("format") != FORMAT or not (into / DUMP).is_file():
         raise BackupError("Unknown backup format or incomplete archive.")
+    _check_bundles(manifest, _bundles(into))
     yield manifest
 
 
@@ -321,6 +541,7 @@ def restore(settings: Settings, source: IO[bytes], *, force: bool = False) -> Re
         _unpacked(source, Path(scratch)) as manifest,
     ):
         unpacked = Path(scratch)
+        missing = _missing_bundles(settings.data_dir, manifest.get("recovery", {}))
         key = unpacked / KEY
         if key.is_file():
             if len(key.read_bytes()) != SecretBox.KEY_BYTES:
@@ -409,6 +630,11 @@ def restore(settings: Settings, source: IO[bytes], *, force: bool = False) -> Re
             with os.fdopen(fd, "wb") as out:
                 out.write(key.read_bytes())
             os.replace(f"{settings.key_file}.new", settings.key_file)
+        for name in missing:
+            dest = settings.data_dir / name
+            dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (unpacked / name).chmod(0o600)
+            (unpacked / name).rename(dest)
         repos = unpacked / REPOS
         had_repos = repos.is_dir()
         shutil.rmtree(settings.repos_dir, ignore_errors=True)

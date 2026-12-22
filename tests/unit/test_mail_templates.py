@@ -165,6 +165,10 @@ CALLERS: dict[str, dict[str, object]] = {
         "link": "https://brain.example.com/admin/health",
         "error": "Archive: pg_dump failed",  # services/backup_schedule.py
     },
+    "alert_backup_incomplete": {
+        "link": "https://brain.example.com/admin/health",
+        "error": "recuperation/before the move.bundle",  # services/backup_schedule.py
+    },
     # services/tidy_notices.py, send: notice to the submitter, and paragraph of notes left
     "tidy_notice": {
         "space": "Infra",

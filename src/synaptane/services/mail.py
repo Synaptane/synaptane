@@ -442,6 +442,23 @@ _TEXTS = {
             "server; state of the instance:\n{link}\n",
         ),
     },
+    "alert_backup_incomplete": {
+        "fr": (
+            "Sauvegarde de Synaptane : fichiers laissés de côté",
+            "Bonjour,\n\nLa sauvegarde automatique de Synaptane est faite et vérifiée, mais il y "
+            "manque ces éléments du dossier recuperation :\n{error}\n\nSeuls les fichiers nommés "
+            "par Synaptane sont sauvegardés, et les liens ne sont jamais suivis. Redonnez son nom "
+            "à chaque fichier, ou déplacez-le ailleurs. Prochain rappel dans une semaine ; état "
+            "de l'instance :\n{link}\n",
+        ),
+        "en": (
+            "Synaptane backup: files left out",
+            "Hello,\n\nThe automatic backup of Synaptane is done and verified, but without these "
+            "entries of the recuperation folder:\n{error}\n\nOnly the files named by Synaptane "
+            "are backed up, and links are never followed. Give each file its name back, or move "
+            "it elsewhere. Next reminder in a week; state of the instance:\n{link}\n",
+        ),
+    },
     "tidy_notice": {
         "fr": (
             "Rangement de « {space} » : vos notes",

@@ -27,6 +27,9 @@ existing installation keep working:
   job keeps its own in `~/synaptane-backups`). A complete backup less than `RECENT` old (a
   deployment's, for example) counts as the backup of the day.
 
+What the recovery folder holds besides its bundles is left out of the archive
+(`backup.left_out_warning`): the backup is good, and an alert says so.
+
 A failure, whatever its cause, is an alert to the super admins (`alerts.notify_instance`), by
 email and on `/admin/health`, which also shows the last run: no cron email anymore to report
 it.
@@ -38,6 +41,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
@@ -228,6 +232,7 @@ class Result:
     outcomes: list[offsite.Outcome] = field(default_factory=list)
     offsite_error: str = ""  # copy refused (setting missing) or encryption failed
     pruned: list[Path] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)  # of the recovery folder
 
     @property
     def offsite_ok(self) -> bool:
@@ -254,10 +259,9 @@ def run(
         raise
     if result.skipped:
         write_status(settings, trigger, "busy" if result.skipped == "busy" else "skipped")
-    elif offsite.remotes(settings) and not result.offsite_ok:
-        write_status(settings, trigger, "offsite")
     else:
-        write_status(settings, trigger, "done")
+        failed = offsite.remotes(settings) and not result.offsite_ok
+        write_status(settings, trigger, "offsite" if failed else "done", left_out=result.left_out)
     return result
 
 
@@ -282,11 +286,11 @@ def _run(
                 log.info("Automatic backup skipped: a complete backup is less than 6 hours old.")
                 return Result(skipped="recent")
         try:
-            archive, pruned = write_archive(settings, folder)
+            archive, pruned, left_out = write_archive(settings, folder)
         except (BackupError, OSError) as error:  # OSError: folder not writable, disk full
             raise BackupError(f"Archive: {error}") from error
     # Lock released: the archive is ours (only the newest ones, kept, are copied).
-    result = Result(archive=archive, pruned=pruned)
+    result = Result(archive=archive, pruned=pruned, left_out=left_out)
     if offsite.remotes(settings):
         _offsite(settings, result)
         failed = [o for o in result.outcomes if not o.ok]
@@ -296,6 +300,8 @@ def _run(
             _alert(database, box, public_url, "Off-site copy: " + "; ".join(problems))
         else:
             instance.mark(settings, instance.OFFSITE_DONE)
+    if left_out:
+        _alert_left_out(database, box, public_url, left_out)
     copied = ""
     if offsite.remotes(settings):
         copied = ", off-site copy done" if result.offsite_ok else ", off-site copy FAILED"
@@ -309,9 +315,10 @@ def auto_name() -> str:
     return backup.default_name().removesuffix(".tar.gz") + SUFFIX
 
 
-def write_archive(settings: Settings, folder: Path) -> tuple[Path, list[Path]]:
+def write_archive(settings: Settings, folder: Path) -> tuple[Path, list[Path], list[str]]:
     """Retention, then a verified archive in `folder`, under its final name only once read
-    back. Returns the archive and the old archives deleted."""
+    back. Returns the archive, the old archives deleted, and the entries of the recovery folder
+    left out."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     for stale in folder.glob(PART):  # left by an interrupted backup (the lock is ours)
         stale.unlink(missing_ok=True)
@@ -323,7 +330,7 @@ def write_archive(settings: Settings, folder: Path) -> tuple[Path, list[Path]]:
     fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as out:
-            backup.backup(settings, out)
+            info = backup.backup(settings, out)
         backup.verify(settings, part)
         archive = folder / name
         part.rename(archive)
@@ -332,7 +339,7 @@ def write_archive(settings: Settings, folder: Path) -> tuple[Path, list[Path]]:
         raise
     instance.mark(settings, instance.BACKUP_DONE)
     instance.mark(settings, COMPLETE_DONE)
-    return archive, pruned
+    return archive, pruned, list(info.left_out)
 
 
 def worker_archives(folder: Path) -> list[Path]:
@@ -431,14 +438,22 @@ def prune_local(
 # --- What the health page shows ---------------------------------------------------------------
 
 
-def write_status(settings: Settings, trigger: str, outcome: str, error: str = "") -> None:
+def write_status(
+    settings: Settings,
+    trigger: str,
+    outcome: str,
+    error: str = "",
+    *,
+    left_out: Sequence[str] = (),
+) -> None:
     """Outcome of the worker's last run: done, offsite (archive made, copy failed), busy,
-    skipped or failed."""
+    skipped or failed. `left_out`: entries of the recovery folder not in the archive."""
     record = {
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "trigger": trigger,
         "outcome": outcome,
         "error": error[:300],
+        "left_out": backup.left_out_names(left_out),
     }
     try:
         # A temporary file of its own (several workers), mode 600, replaced atomically.
@@ -471,6 +486,14 @@ OUTCOMES = {
 }
 
 
+def left_out(settings: Settings) -> str:
+    """Entries of the recovery folder missing from the worker's last archive ("" if none), as
+    long as the worker makes the backups."""
+    if host_in_charge(settings):
+        return ""
+    return str((last_status(settings) or {}).get("left_out") or "")
+
+
 def run_state(session: Session, settings: Settings) -> tuple[Label, datetime | None] | None:
     """The worker's backup: waiting, in progress, or the outcome of its last run."""
     job = latest_job(session)
@@ -488,6 +511,19 @@ def run_state(session: Session, settings: Settings) -> tuple[Label, datetime | N
     label = OUTCOMES[str(status["outcome"])]
     if status["outcome"] == "failed" and status.get("error"):
         label = Label("Last run of the worker: failed ({error}).", error=str(status["error"]))
+    elif status["outcome"] == "done" and status.get("left_out"):
+        label = Label(
+            "Last run of the worker: archive verified, without these entries of the recuperation "
+            "folder: {files}. Give each one its name back, or move it elsewhere.",
+            files=str(status["left_out"]),
+        )
+    elif status["outcome"] == "offsite" and status.get("left_out"):
+        label = Label(
+            "Last run of the worker: archive verified, off-site copy failed, and without these "
+            "entries of the recuperation folder: {files}. Give each one its name back, or move "
+            "it elsewhere.",
+            files=str(status["left_out"]),
+        )
     return label, moment
 
 
@@ -527,4 +563,20 @@ def _alert(database: Database, box: SecretBox, public_url: str, error: str) -> N
                 session, box, kind="backup_failed", public_url=public_url, error=error[:500]
             )
     except Exception:  # noqa: BLE001 — the alert must not hide the backup's own error
+        log.warning("Backup alert not recorded", exc_info=True)
+
+
+def _alert_left_out(
+    database: Database, box: SecretBox, public_url: str, left_out: Sequence[str]
+) -> None:
+    """Its own alert: the archive is good, and a failure the next night must not be taken for
+    the same one (`alerts.QUIET`)."""
+    log.warning("Backup: %s", backup.left_out_warning(left_out))
+    names = backup.left_out_names(left_out)
+    try:
+        with database.session() as session:
+            alerts.notify_instance(
+                session, box, kind="backup_incomplete", public_url=public_url, error=names
+            )
+    except Exception:  # noqa: BLE001 — the backup is good, whatever becomes of the alert
         log.warning("Backup alert not recorded", exc_info=True)

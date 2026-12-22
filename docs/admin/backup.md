@@ -34,7 +34,8 @@ Each backup is a `.tar.gz` archive that contains:
 | The PostgreSQL database (`pg_dump`) | Accounts, organizations, spaces, permissions, tokens, settings, encrypted secrets, tidy-up history, semantic index. |
 | The **master key** | Without it, the encrypted secrets in the database are lost: Git credentials, AI keys, SSO and webhook secrets. |
 | The local copies of the repositories | The content is already on the remote repositories. The copies keep what could not be pushed yet, for example after a conflict or a Git host outage. |
-| A manifest | Synaptane version, database revision, date, number of accounts, organizations and spaces. |
+| The [Git versions set aside](#git-versions-set-aside) | Local branches kept after a repository change: they may exist nowhere else. |
+| A manifest | Synaptane version, database revision, date, number of accounts, organizations and spaces, digests of the Git versions set aside. |
 
 **Not** backed up:
 - text extracted from PDFs and images, which is rebuilt from Git;
@@ -409,9 +410,40 @@ Exit codes:
 
 | Code | Meaning |
 |---|---|
-| 0 | Archive verified, and copied to every destination (with `--offsite`). |
+| 0 | Archive verified, and copied to every destination (with `--offsite`). Also when entries of the recovery folder were left out: a warning names them (see below). |
 | 1 | No usable backup, or off-site copy refused (missing setting): nothing was written. |
 | 3 | Archive verified (and written if `--output`), but at least one destination failed (copy or retention). The message says which one. |
+
+## Git versions set aside
+
+After switching repositories, check **Space settings → Git** and the audit log for files
+that could not be reapplied. Each `.bundle` in `recuperation/<space-id>/` holds the old
+local branch including history. Open a separate copy with
+`git clone -b main path.bundle comparison`, substituting your branch name for `main`.
+Compare both versions before applying corrections.
+
+Backups with repositories include these files by default. Restore checks their SHA-256
+digests against the manifest and puts them aside without publishing. The monthly drill
+also checks the count.
+
+Local bundles remain until reviewed. Move resolved bundles out of this folder according
+to your retention policy. After a deliberate history purge, remove the affected copies
+or use `BACKUP_RECOVERY=false` to exclude all recovery bundles from future backups.
+`--without-repos` also excludes them. Earlier backups retain their own retention periods.
+
+Only the files named by Synaptane (`<space-id>/<date>T<time>Z.bundle`) are backed up. A renamed
+file, a copy under another name, a link (never followed), a folder or a file that cannot be
+read is **left out, and the backup is made with everything else**. The warning names the first
+ones and says what to do: give the file its name back, or move it out of `recuperation/`. You
+find it:
+- in the output of `synaptane backup`, and of `deploy/host/backup.sh`, which passes it on;
+- for the automatic backup, in the worker's log, in **Administration → Health** and in the
+  alert sent to the super admins, once a week at most;
+- in `synaptane backup check`, as long as the entry is there.
+
+A restore neither changes nor deletes what the folder already holds. It refuses, before it
+touches anything, to replace a file of the same name with a different content: move that file
+elsewhere, then run it again.
 
 ## Restore
 

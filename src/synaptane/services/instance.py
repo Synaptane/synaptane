@@ -63,6 +63,7 @@ ALERT_TITLES = {
     "git_token_expired": Label("A Git access token expired"),
     "webhook_disabled": Label("A webhook was turned off"),
     "backup_failed": Label("A backup failed"),
+    "backup_incomplete": Label("A backup left files out"),
 }
 # What to run, on the server, to set up or check the backups (docs/admin/backup.md).
 SETUP_COMMAND = "docker compose exec -it app synaptane backup setup"
@@ -274,7 +275,8 @@ def _backup(session: Session, settings: Settings, now: datetime) -> Check:
     if now - last > BACKUP_LATE:
         message = Label("Late. Last verified archive:")
         return Check(title, WARN, message, last, note, CHECK_COMMAND, "backup", run, run_at)
-    state = WARN if backup_schedule.time_invalid(settings) else OK
+    to_check = backup_schedule.time_invalid(settings) or backup_schedule.left_out(settings)
+    state = WARN if to_check else OK
     return Check(title, state, Label("Last verified archive:"), last, note, run=run, run_at=run_at)
 
 
