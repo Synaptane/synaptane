@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "icons.html" import sep %}
+{% from "deposit-form.html" import deposit_form with context %}
+{% set tab = 'inbox' %}
+{% set base = "/o/" ~ org.slug ~ "/" ~ space.slug %}
+{% block title %}{{ _("Filing receipt") }} · {{ space.name }} · Synaptane{% endblock %}
+{% block crumbs %}{{ sep() }}<a href="{{ base }}">{{ space.name }}</a>{{ sep() }}<a href="{{ base }}/inbox">{{ _("Inbox") }}</a>{{ sep() }}<span aria-current="page">{{ _("Filing receipt") }}</span>{% endblock %}
+{% block content %}
+{% set space_tab = "inbox" %}{% include "space-tabs.html" %}
+<article class="wiki-main">
+  {% if receipt %}
+  <h2 class="file-title">{{ receipt.note.title }}</h2>
+  <p>{{ _("Filing receipt") }} · <a href="{{ base }}/-/tidy/{{ receipt.run }}/pages"><code>{{ receipt.commit[:12] }}</code></a></p>
+  {% if receipt.note.ambiguous %}
+  <p class="notice">{{ _("Older notes share this title. Check the original commit before choosing a destination.") }}</p>
+  {% elif receipt.note.pages %}
+  <h3>{{ _("Integrated into:") }}</h3>
+  <ul class="file-list">
+    {% for path in receipt.note.pages %}
+    <li><a href="{{ base }}/p/{{ path|pathurl }}">{{ path }}</a>
+      {% if path in receipt.undone %}<span class="badge">{{ _("Undone") }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">{{ _("No page given by the agent.") }}</p>
+  {% endif %}
+  {% if receipt.note.attachments %}
+  <h3>{{ _("Attachments") }}</h3>
+  <ul>{% for name, path in receipt.note.attachments.items() %}
+    <li>{{ name }} → <a href="{{ base }}/p/{{ path|pathurl }}">{{ path }}</a></li>
+  {% endfor %}</ul>
+  {% endif %}
+  {% if receipt.note.discarded %}
+  <h3>{{ _("Attachments not kept") }}</h3>
+  <ul data-test="discarded">{% for name, reason in receipt.note.discarded.items() %}
+    <li>{{ name }} · {{ reason }}</li>
+  {% endfor %}</ul>
+  <p class="muted">{{ _("The agent found nothing to file in them. Git history keeps them. If one is useful, drop it again and say why.") }}</p>
+  {% endif %}
+  {% endif %}
+  {% if form and contribute %}
+  <p class="notice" role="alert">{{ _("This note has left the inbox. Your draft is below. Review it and drop a new note to send a follow-up.") }}</p>
+  {{ deposit_form(base ~ "/-/inbox", form=form, back=base ~ "/inbox") }}
+  {% endif %}
+</article>
+{% endblock %}

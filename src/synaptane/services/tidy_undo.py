@@ -9,11 +9,13 @@ A note the run filed comes back to the inbox once every page it was integrated i
 undone: brought back sooner, the next run would write it again into the pages kept.
 """
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import UTC
 from pathlib import PurePosixPath
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from synaptane.core.access import Action, require
@@ -50,6 +52,20 @@ class Note:
     title: str
     files: tuple[str, ...]
     pages: tuple[str, ...]
+    attachments: dict[str, str] = field(default_factory=dict)
+    ambiguous: bool = False
+    discarded: dict[str, str] = field(default_factory=dict)  # attachment not filed → reason
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """A filing in the space of the original note. No text from deleted notes."""
+
+    note: Note
+    run: UUID
+    commit: str
+    status: str
+    undone: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -79,7 +95,10 @@ def moves(pages: list[RunPage]) -> dict[str, str]:
 
 
 def _pages(repo: Repository, commit: str) -> list[RunPage]:
-    return page_states(repo, f"{commit}^", commit, repo.changes_in(commit))
+    # Git sees a filed attachment as a rename from the inbox. Inside the wiki it is
+    # a creation: the inbox files are restored separately, with their own note.
+    parent = f"{commit}^"
+    return page_states(repo, parent, commit, repo.changes_between(parent, commit, CONTENT_DIR))
 
 
 def page_states(
@@ -120,27 +139,80 @@ def run_pages(
 
 
 def filed_notes(repo: Repository, record: TidyRun) -> list[Note]:
-    """Notes removed from the inbox by the run, matched by title to the operations that
-    give their pages (the log names a note by its title)."""
-    parent = f"{record.commit}^"
-    pages: dict[str, tuple[str, ...]] = {}
+    """Match by immutable inbox name. Old logs can only identify a title uniquely."""
+    commit = str(record.commit)
+    parent = f"{commit}^"
+    by_id: dict[str, dict[str, object]] = {}
+    legacy: dict[str, list[tidy_journal.Operation]] = {}
     for entry in record.operations or []:
         operation = tidy_journal.operation(entry)
-        if operation.op == Op.FILED and operation.pages:
-            pages[operation.path] = pages.get(operation.path, ()) + operation.pages
-    removed = [p for s, p, _ in repo.changes_in(str(record.commit)) if s == "D"]
-    notes = []
+        if operation.op != Op.FILED:
+            continue
+        if note_id := entry.get("note_id"):
+            by_id[str(note_id)] = entry
+        else:
+            legacy.setdefault(operation.path, []).append(operation)
+    removed = [p for s, p, _ in repo.changes_between(parent, commit, INBOX_DIR) if s == "D"]
+    titles = {}
     for path in removed:
-        if str(PurePosixPath(path).parent) != INBOX_DIR or not path.endswith(".md"):
-            continue
-        fields, _ = parse_front_matter((repo.blob(path, parent) or b"").decode("utf-8", "replace"))
-        title = str(fields.get("title") or "")
-        if title not in pages:
-            continue
+        if str(PurePosixPath(path).parent) == INBOX_DIR and path.endswith(".md"):
+            fields, _ = parse_front_matter(
+                (repo.blob(path, parent) or b"").decode("utf-8", "replace")
+            )
+            titles[path] = str(fields.get("title") or "")
+    counts = Counter(titles.values())
+    notes = []
+    for path, title in titles.items():
         folder = attachments_dir(path) + "/"
         files = (path, *(p for p in removed if p.startswith(folder)))
-        notes.append(Note(title, files, pages[title]))
+        if matched := by_id.get(PurePosixPath(path).name):
+            attachments, discarded = matched.get("attachments"), matched.get("discarded")
+            notes.append(
+                Note(
+                    title,
+                    files,
+                    tidy_journal.operation(matched).pages,
+                    dict(attachments) if isinstance(attachments, dict) else {},
+                    discarded=dict(discarded) if isinstance(discarded, dict) else {},
+                )
+            )
+        elif old := legacy.get(title):
+            candidates = tuple(dict.fromkeys(p for op in old for p in op.pages))
+            notes.append(
+                Note(title, files, candidates, ambiguous=counts[title] > 1 or len(old) > 1)
+            )
     return notes
+
+
+def receipt(
+    session: Session, actor: Actor, ws: Workspace, space: Space, name: str, *, pending: bool
+) -> Receipt | None:
+    """Resolve the original link after filing or undo. Restrict both Git and SQL to this space."""
+    require(actor.access, Action.READ_SPACE, org_id=space.org_id, space_id=space.id)
+    if "/" in name or not name.endswith(".md") or name.startswith("."):
+        return None
+    repo = ws.local_repository(space)
+    path = f"{INBOX_DIR}/{name}"
+    # A returned note's previous change was the filing. Do not follow a moved or
+    # deleted note into another space, or reveal an older incarnation of this path.
+    history = repo.history(path, limit=2 if pending else 1)
+    if len(history) <= int(pending):
+        return None
+    commit = history[int(pending)].sha
+    record = session.scalar(
+        select(TidyRun).where(TidyRun.space_id == space.id, TidyRun.commit == commit)
+    )
+    if record is None:
+        return None
+    for note in filed_notes(repo, record):
+        if note.files[0] != path:
+            continue
+        undone = tuple(
+            p.path for p in _pages(repo, commit) if p.state == "undone" and p.path in note.pages
+        )
+        status = "returned" if pending else "partially_undone" if undone else "filed"
+        return Receipt(note, record.id, commit, "ambiguous" if note.ambiguous else status, undone)
+    return None
 
 
 def undo_pages(
@@ -186,13 +258,27 @@ def undo_pages(
         undone = {p.path for p in pages if p.state == "undone"} | {p.path for p in todo}
         back, kept = [], []
         for note in filed_notes(repo, record):
-            if not set(note.pages) & {p.path for p in todo}:
+            affected = set(note.pages) & known
+            if not affected & {p.path for p in todo}:
                 continue  # not concerned by this undo
-            if set(note.pages) <= undone and repo.blob_sha(note.files[0]) is None:
+            if note.ambiguous and not affected <= undone:
+                raise conflict(
+                    "Several older notes are named “{title}”. Select all their pages together "
+                    "or exclude them from this undo: {paths}.",
+                    title=note.title,
+                    paths=", ".join(sorted(affected)),
+                )
+            if affected <= undone and repo.blob_sha(note.files[0]) is None:
                 files |= {path: repo.blob(path, parent) for path in note.files}
                 back.append(note.title)
             else:
-                kept.append((note.title, tuple(p for p in note.pages if p not in undone)))
+                if set(note.attachments.values()) & wanted and not affected <= undone:
+                    raise conflict(
+                        "To bring back attachments of “{title}”, also select: {paths}.",
+                        title=note.title,
+                        paths=", ".join(sorted(affected - undone)),
+                    )
+                kept.append((note.title, tuple(p for p in note.pages if p in affected - undone)))
         # As a restore: a team `block` check refuses what the undo would bring back.
         team_checks.guard(repo, files, moves(todo))
         started = record.started_at.astimezone(UTC)

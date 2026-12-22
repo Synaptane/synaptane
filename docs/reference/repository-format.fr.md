@@ -260,7 +260,9 @@ caractères de contenu, 10 pièces jointes, 25 Mo par pièce jointe.
 Quand l'agent de rangement range une note, il copie dans `content/` les pièces jointes dont il
 a besoin, puis retire de l'inbox la note et son dossier de pièces jointes. Quand il ne sait
 pas la ranger, la note reste, avec trois champs de plus : `status: "left"`, `reason` et
-`left_at`. Un passage interrompu avant de traiter une note l'inscrit dans `tidy_attempts` ;
+`left_at`. Si une partie de ses pièces jointes est déjà dans le wiki, `filed_attachments` donne
+leur chemin relatif à `content/`, par exemple `{"plan.pdf": "reseau/plan.pdf"}`. Un passage
+interrompu avant de traiter une note l'inscrit dans `tidy_attempts` ;
 après 3 passages interrompus, la note est laissée avec une raison.
 
 Les **modifications** (pages modifiées directement dans `content/`) n'ont pas de fichier :

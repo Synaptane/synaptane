@@ -14,6 +14,8 @@ and the big picture.
 - [Read, write and search the wiki](guide/wiki.md): reading, editing, verifying pages, wiki
   health, search.
 
+- [Track and edit an inbox note and its attachments](guide/inbox-changes.md)
+
 ## Administrators
 
 - [Install and run Synaptane](admin/installation.md): Docker Compose or from source,

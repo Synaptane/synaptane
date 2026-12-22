@@ -62,7 +62,9 @@ class Scripted:
         self.nudges.append(text)
 
 
-def deposit_note(db: Session, database: Database, ctx: Workspace, wiki: Wiki) -> str:
+def deposit_note(
+    db: Session, database: Database, ctx: Workspace, wiki: Wiki, *, with_pdf: bool = False
+) -> str:
     path = deposits.deposit(
         db,
         database,
@@ -73,7 +75,7 @@ def deposit_note(db: Session, database: Database, ctx: Workspace, wiki: Wiki) ->
         body="Le NAS passe à 8 To.",
         source="mcp",
         hint="infra/stockage",
-        attachments=[("devis.pdf", b"%PDF devis")],
+        attachments=[("devis.pdf", b"%PDF devis")] if with_pdf else [],
     )
     db.commit()
     return path.rsplit("/", 1)[-1]
@@ -97,7 +99,7 @@ def test_full_tidy_pass_commits_once_and_can_be_reverted(
 ) -> None:
     configure_ai(db, ctx, wiki)
     tidy.update_settings(db, wiki.root, wiki.infra, maintain=False)  # test_maintenance
-    note = deposit_note(db, database, ctx, wiki)
+    note = deposit_note(db, database, ctx, wiki, with_pdf=True)
     content.write_file(db, database, wiki.alice, ctx, wiki.infra, "notes.md", b"# Notes\n")
     db.commit()
     change = next(

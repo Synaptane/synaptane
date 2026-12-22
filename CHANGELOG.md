@@ -10,6 +10,13 @@ of the target version.
 
 ## [Unreleased]
 
+REST and MCP clients written for 1.18 keep working. When they correct a note without the
+`base_sha` they read, they get a warning (`X-Deprecated` header, `Warning:` line in MCP):
+2.0 will require it.
+
+- Filing checks every attachment, keeps unfinished notes and gives each note a receipt. The
+  agent can leave out a file without any information, with a reason shown in the receipt.
+  The web editor preserves conflicting drafts and offers independent changes for approval.
 - Backups with repositories include local Git recovery bundles. Review `BACKUP_RECOVERY`
   before an upgrade if you intentionally purged history. A renamed, linked or unreadable file
   in `recuperation/` is left out of the backup and reported (command output, worker log,

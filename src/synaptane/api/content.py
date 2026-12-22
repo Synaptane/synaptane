@@ -563,6 +563,7 @@ class InboxIn(BaseModel):
 
 
 class InboxItemOut(BaseModel):
+    base_sha: str = ""
     name: str
     type: str
     title: str
@@ -601,6 +602,7 @@ def inbox(
     response.headers["X-Total-Count"] = str(len(items))
     return [
         InboxItemOut(
+            base_sha=i.base_sha,
             name=i.name,
             type=i.type,
             title=i.title,
@@ -650,6 +652,11 @@ class InboxItemDetail(InboxItemOut):
 
 
 class InboxPatch(BaseModel):
+    base_sha: str = Field(
+        default="",
+        description="Note version returned by GET. A stale version returns 409. Omitted (1.x "
+        "clients), the current version is corrected; 2.0 will require it",
+    )
     title: str | None = None
     content: str | None = None
     hint: str | None = None
@@ -670,6 +677,7 @@ class MovedOut(BaseModel):
 
 def _detail(item: InboxItem) -> InboxItemDetail:
     return InboxItemDetail(
+        base_sha=item.base_sha,
         name=item.name,
         type=item.type,
         title=item.title,
@@ -706,11 +714,12 @@ def update_inbox_item(
     name: str,
     body: InboxPatch,
     request: Request,
+    response: Response,
     session: DbSession,
     actor: CurrentActor,
 ) -> InboxItemDetail:
     """Correct a note: only the given fields change. A note left by the tidy-up becomes
-    pending again."""
+    pending again. Without `base_sha`, the answer carries an `X-Deprecated` header."""
     found = find_space(session, actor, org, space)
     ws = _ws(request)
     note = deposits.read_item(actor, ws, found, name)
@@ -725,8 +734,11 @@ def update_inbox_item(
         body=note.body if body.content is None else body.content,
         hint=note.hint if body.hint is None else body.hint,
         origin=note.origin if body.source is None else body.source,
+        base_sha=body.base_sha or note.base_sha,
         allow_secrets=body.allow_secrets,
     )
+    if not body.base_sha:
+        response.headers["X-Deprecated"] = deposits.UNREAD
     return _detail(deposits.read_item(actor, ws, found, name))
 
 

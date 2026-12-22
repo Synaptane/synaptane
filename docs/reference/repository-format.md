@@ -252,7 +252,9 @@ content, 10 attachments, 25 MB per attachment.
 
 When the tidy-up agent files a note, it copies the attachments it needs into `content/`, then
 removes the note and its attachments folder from the inbox. When it cannot file a note, the
-note stays, with three more fields: `status: "left"`, `reason` and `left_at`. A run that is
+note stays, with three more fields: `status: "left"`, `reason` and `left_at`. If some of its
+attachments are already in the wiki, `filed_attachments` gives their paths relative to
+`content/`, for example `{"plan.pdf": "network/plan.pdf"}`. A run that is
 interrupted before handling a note records it in `tidy_attempts`; after 3 interrupted runs,
 the note is left with a reason.
 

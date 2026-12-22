@@ -89,7 +89,15 @@ def register(apps: Apps, kit: Kit) -> None:
                     }
                     for p in pages
                 ],
-                "notes": [{"title": n.title, "pages": list(n.pages)} for n in notes],
+                "notes": [
+                    {
+                        "id": f"inbox:{target.address}/{n.files[0].rsplit('/', 1)[-1]}",
+                        "title": n.title,
+                        "pages": [] if n.ambiguous else list(n.pages),
+                        "ambiguous": n.ambiguous,
+                    }
+                    for n in notes
+                ],
                 "can_undo": kit.can_write(c, target) and record.reverted_at is None,
                 "url": f"{base}/-/tidy/{record.id}/pages",
             }
@@ -150,7 +158,8 @@ def _text(data: dict[str, Any]) -> str:
         moved = f" from {page['old']}" if page["old"] else ""
         lines.append(f"- {page['status']}{moved}: {page['path']} ({page['state']})")
     for note in data["notes"]:
-        lines.append(f"- note filed: {note['title']} → {', '.join(note['pages'])}")
+        where = "ambiguous legacy title" if note["ambiguous"] else ", ".join(note["pages"])
+        lines.append(f"- note filed: {note['title']} → {where} ({note['id']})")
     head = (
         f"Tidy-up of {run['started'][:16].replace('T', ' ')} UTC in {data['space']} "
         f"(run {run['id']}): {len(data['pages'])} page(s) changed"

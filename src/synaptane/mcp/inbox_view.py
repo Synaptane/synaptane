@@ -121,6 +121,7 @@ def _item(space: str, base: str, item: InboxItem) -> dict[str, Any]:
     return {
         "name": item.name,
         "id": "" if change else f"inbox:{space}/{item.name}",
+        "base_sha": item.base_sha,
         "type": item.type,
         "title": item.title,
         "by": without_email(item.deposited_by),
@@ -153,7 +154,7 @@ def _text(space: str, every: list[InboxItem], window: list[InboxItem], data: dic
         line += (
             f" — page: {item.hint}"
             if item.type == "change"
-            else f" — id: inbox:{space}/{item.name}"
+            else f" — id: inbox:{space}/{item.name} — base_sha: {item.base_sha}"
         )
         if item.via:
             line += f" ({item.via})"

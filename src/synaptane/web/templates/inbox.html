@@ -12,6 +12,7 @@
 {% if item %}
 <article class="wiki-main">
   <h2 class="file-title">{{ item.title|tr }}</h2>
+  {% if previous %}<p class="notice">{{ _("This note was returned to the inbox.") }} <a href="/o/{{ org.slug }}/{{ space.slug }}/-/tidy/{{ previous.run }}/pages">{{ _("Previous filing") }}</a></p>{% endif %}
   <p class="muted"><span class="badge {{ 'badge-quiet' if item.type == 'change' else '' }}">{{ _("Change", context="noun") if item.type == 'change' else _("Note") }}</span> <span title="{{ item.deposited_by if user.is_superadmin else '' }}">{{ item.deposited_by|names }}</span> · <time datetime="{{ item.deposited_at }}" data-local="full">{{ item.deposited_at[:16].replace('T', ' ') }}</time>{% if item.via %} · {{ item.via }}{% elif item.source %} · {{ item.source }}{% endif %}</p>
   {% if item.origin %}<p class="muted">{{ _("Origin") }} : {% if item.origin.startswith(('https://', 'http://')) %}<a href="{{ item.origin }}" rel="noopener noreferrer" target="_blank">{{ item.origin }}</a>{% else %}{{ item.origin }}{% endif %}</p>{% endif %}
   {% if item.hint %}<p class="muted">{{ _("Suggested location: {hint}", hint=item.hint) }}</p>{% endif %}
@@ -48,8 +49,35 @@
   </div>
   {% endif %}
   {% if editing and contribute and item.type == 'note' %}
+  {% if conflict %}
+  <section class="card">
+    <h3>{{ _("Current note") }}</h3>
+    <strong>{{ item.title }}</strong>
+    <pre>{{ item.body }}</pre>
+    <p>{{ _("Suggested location: {hint}", hint=item.hint) }}</p>
+    <p>{{ _("Origin") }} · {{ item.origin }}</p>
+  </section>
+  {% if proposal %}
+  <form class="card" id="merge-note" method="post" action="/o/{{ org.slug }}/{{ space.slug }}/-/inbox/{{ item.name }}/edit">
+    <h3>{{ _("Proposed merge") }}</h3>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="base_sha" value="{{ item.base_sha }}">
+    <input type="hidden" name="title" value="{{ proposal.title }}">
+    <input type="hidden" name="hint" value="{{ proposal.hint }}">
+    <input type="hidden" name="origin" value="{{ proposal.origin }}">
+    <div class="field"><label for="merged-body">{{ proposal.title }}</label>
+      <textarea id="merged-body" name="body" rows="8" readonly>{{ proposal.body }}</textarea>
+    </div>
+    <p>{{ _("Suggested location: {hint}", hint=proposal.hint) }}</p>
+    <p>{{ _("Origin") }} · {{ proposal.origin }}</p>
+    <button class="button button-primary" type="submit">{{ _("Save the merged note") }}</button>
+  </form>
+  {% endif %}
+  <h3>{{ _("Your draft") }}</h3>
+  {% endif %}
   <form class="card" method="post" action="/o/{{ org.slug }}/{{ space.slug }}/-/inbox/{{ item.name }}/edit">
     <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="base_sha" value="{{ form.base_sha if form and form.base_sha else item.base_sha }}">
     <div class="field"><label for="edit-title">{{ _("Title") }}</label><input id="edit-title" name="title" required maxlength="120" value="{{ form.title if form else item.title }}"></div>
     {{ editor(form.body if form else item.body, 16, "/o/" ~ org.slug ~ "/" ~ space.slug ~ "/-/inbox/preview", id="edit-body", name="body", params={"note": item.name}, fields="title") }}
     <div class="form-columns">
@@ -57,7 +85,7 @@
       <div class="field"><label for="edit-origin">{{ _("Origin (optional: link, meeting, conversation…)") }}</label><input id="edit-origin" name="origin" maxlength="2000" value="{{ form.origin if form else item.origin }}"></div>
     </div>
     {{ secret_confirm(form_error) }}
-    <div class="actions"><button class="button button-primary" type="submit">{{ _("Save") }}</button><a class="button" href="/o/{{ org.slug }}/{{ space.slug }}/inbox/{{ item.name }}">{{ _("Cancel") }}</a></div>
+    <div class="actions"><button class="button button-primary" type="submit">{{ _("Save my draft as shown") if conflict else _("Save") }}</button><a class="button" href="/o/{{ org.slug }}/{{ space.slug }}/inbox/{{ item.name }}">{{ _("Cancel") }}</a></div>
   </form>
   {% else %}
   <div class="card inbox-note"><div class="markdown hl">{{ body }}</div></div>

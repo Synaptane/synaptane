@@ -27,7 +27,7 @@ def test_the_agent_cannot_lose_information_by_accident(
     db: Session, database: Database, ctx: Workspace, wiki: Wiki
 ) -> None:
     configure_ai(db, ctx, wiki)
-    name = deposit_note(db, database, ctx, wiki)
+    name = deposit_note(db, database, ctx, wiki, with_pdf=True)
     script = Scripted(
         [
             [("write_page", {"path": "README.md", "content": "# Écrasé\n"})],
