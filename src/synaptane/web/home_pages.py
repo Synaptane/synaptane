@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlalchemy import func, select
 
 from synaptane.core.errors import SynaptaneError
-from synaptane.services import Actor, freshness
+from synaptane.services import Actor, freshness, questions
 from synaptane.services import search as search_service
 from synaptane.services.inbox import CONTENT_DIR, is_tidy_agent
 from synaptane.storage.models import Space, TidyRun
@@ -129,8 +129,12 @@ def home(page: WebPage) -> Response:
     actor = page.user_actor()
     visible = [space for _, org_spaces in page.navigation() for space in org_spaces]
     reviews = _reviews(page, actor, visible)
+    updates, more = questions.notifications(page.db, actor, page.workspace, visible)
     return page.render(
         "home.html",
+        question_updates=updates,
+        more_questions=more,
+        url_path=url_path,
         waiting=_waiting(page, visible),
         reviews=reviews[:REVIEWS],
         more_reviews=len(reviews) - REVIEWS,

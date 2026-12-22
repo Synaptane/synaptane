@@ -163,7 +163,14 @@ def resolve(
 
 
 def follow_move(session: Session, space: Space, old: str, new: str) -> None:
-    """A moved page keeps its open reports."""
+    """A moved page keeps its open reports and links to answered questions."""
+    from synaptane.storage.models import KnowledgeRequest
+
+    session.execute(
+        update(KnowledgeRequest)
+        .where(KnowledgeRequest.space_id == space.id, KnowledgeRequest.path == old)
+        .values(path=new)
+    )
     session.execute(
         update(PageReport)
         .where(

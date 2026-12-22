@@ -17,6 +17,7 @@ and the big picture.
 - [Track and edit an inbox note and its attachments](guide/inbox-changes.md)
 - [Verify a revision and resolve reports](guide/review.md)
 - [Scope a search and cite PDF pages](guide/retrieval.md)
+- [Ask the team for documentation](guide/questions.md)
 
 ## Administrators
 

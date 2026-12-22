@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% from "ui.html" import csrf_field with context %}
+{% block title %}{{ _("Questions") }} · {{ space.name }} · Synaptane{% endblock %}
+{% macro link_form(entry, label) %}
+{% set item = entry.item %}
+<form method="post" action="/o/{{ space.address }}/questions/{{ item.id }}">
+  {{ csrf_field() }}{% if entry.state == 'answered' %}<input type="hidden" name="replaces" value="{{ item.path }}">{% endif %}
+  <div class="field"><label for="path-{{ item.id }}">{{ _("Wiki page with the answer") }}</label>
+  <input id="path-{{ item.id }}" name="path" placeholder="guide/README.md" required></div>
+  <div class="actions"><button class="button" name="action" value="answer">{{ label }}</button>
+  <a href="/o/{{ space.address }}/new" target="_blank" rel="noopener">{{ _("Create a page") }}</a></div>
+</form>
+{% endmacro %}
+{% block content %}
+{% set space_tab = "questions" %}{% include "space-tabs.html" %}
+<div class="content-narrow">
+<form class="card" method="post" action="/questions">
+  {{ csrf_field() }}<input type="hidden" name="destination" value="{{ space.address }}">
+  <div class="field"><label for="question">{{ _("What should the team document?") }}</label>
+    <textarea id="question" name="question" rows="2" required maxlength="300"></textarea>
+    <p class="muted">{{ _("Everyone in this space can read your question. An answer must link to a wiki page.") }}</p>
+  </div>
+  <button class="button button-primary">{{ _("Ask the team") }}</button>
+</form>
+{% if coverage %}<p class="muted">{{ _("Questions with an available answer · {n} of {total}", n=coverage[0], total=coverage[1]) }}</p>{% endif %}
+{% if focus %}<a href="/o/{{ space.address }}/questions">{{ _("All questions") }}</a>{% endif %}
+{% for entry in items %}
+{% set item = entry.item %}
+<article class="card section-gap-small" id="q-{{ item.id }}" data-state="{{ entry.state }}">
+  <span class="badge">{{ {"answered": _("Answered"), "declined": _("Question declined")}.get(entry.state, _("Open question")) }}</span>
+  <time class="muted" datetime="{{ item.created_at }}" data-local="date">{{ item.created_at.date() }}</time>
+  <h2>{{ item.question }}</h2>
+  {% if entry.state == 'answered' %}
+    <p><a href="/o/{{ space.address }}/p/{{ url_path(item.path) }}">{{ item.path }}</a></p>
+    {% if contribute %}<details><summary>{{ _("Correct the link") }}</summary>{{ link_form(entry, _("Correct the link")) }}</details>{% endif %}
+  {% elif entry.state == 'declined' %}
+    <p>{{ item.close_reason }}</p>
+    {% if contribute %}<details><summary>{{ _("Link the answer") }}</summary>{{ link_form(entry, _("Link the answer")) }}</details>{% endif %}
+  {% else %}
+    {% if entry.state == 'lost' %}<p class="muted">{{ _("The linked page no longer exists: {path}", path=item.path) }}</p>{% endif %}
+    {% if contribute %}
+    {{ link_form(entry, _("Link the answer")) }}
+    <details><summary>{{ _("Decline this question") }}</summary>
+      <form method="post" action="/o/{{ space.address }}/questions/{{ item.id }}">
+        {{ csrf_field() }}
+        <div class="field"><label for="reason-{{ item.id }}">{{ _("Reason, shown to everyone in the space") }}</label>
+        <input id="reason-{{ item.id }}" name="reason" minlength="5" maxlength="300" required></div>
+        <div class="actions"><button class="button" name="action" value="decline">{{ _("Decline this question") }}</button></div>
+      </form>
+    </details>
+    {% endif %}
+  {% endif %}
+  {% if entry.removable %}
+  <form method="post" action="/o/{{ space.address }}/questions/{{ item.id }}" data-confirm="{{ _('Remove this question for good? Its text and its link are deleted.') }}">{{ csrf_field() }}<button class="button button-small" name="action" value="withdraw">{{ _("Remove the question") }}</button></form>
+  {% endif %}
+</article>
+{% else %}<p class="empty">{{ _("No questions yet.") }}</p>{% endfor %}
+<div class="actions">
+{% if start %}<a class="button" href="?start={{ [0,start-50]|max }}">{{ _("Previous") }}</a>{% endif %}
+{% if earlier %}<a class="button" href="?start={{ start+50 }}">{{ _("Next") }}</a>{% endif %}
+</div></div>
+{% endblock %}

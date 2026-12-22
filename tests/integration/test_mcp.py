@@ -1083,7 +1083,7 @@ def test_tools_and_prompts_are_presentable(live: Live) -> None:
 
     tools, listed, (answer, briefing, record) = in_session(live, alice, work)
     # related, verify_page, restore, and the tools of the views (MCP Apps) included
-    assert len(tools) == 29
+    assert len(tools) == 30
     for tool in tools:
         assert tool.title, tool.name
         assert tool.output_schema is None, tool.name
@@ -1099,12 +1099,14 @@ def test_tools_and_prompts_are_presentable(live: Live) -> None:
     assert {"section", "outline", "commit"} <= by_name["read"].keys()
     assert "depth" in by_name["tree"] and "since" in by_name["recent_changes"]
     assert {"from_commit", "to_commit"} <= by_name["diff"].keys()
+    assert by_name["ask_team"]["action"]["enum"] == ["ask", "answer", "decline", "withdraw"]
+    assert "content_base64" in by_name["inbox_add"]["attachments"]["items"]["properties"]
     # List re-read on every turn: about 20,800 characters with 21 tools, 17,100 once the
     # descriptions were shortened (October 30, 2026, measured with ./scripts/eval.sh mcp),
     # 18,400 with the tools of the first two views, 19,000 with assistant_runs, 19,700 with
-    # brief, 20,400 with then_and_now. Tools meant
-    # for a view only (visibility "app") are left out: hosts that render views do not give
-    # them to the model.
+    # brief, 20,400 with then_and_now, 20,900 since questions are settled (ask_team) and
+    # reports closed (verify_page). Tools meant for a view only (visibility "app") are left out:
+    # hosts that render views do not give them to the model.
     seen = [t for t in tools if (t.meta or {}).get("ui", {}).get("visibility") != ["app"]]
     size = len(json.dumps([t.model_dump(by_alias=True, exclude_none=True) for t in seen]))
     assert size < 21_000, size
@@ -1441,7 +1443,7 @@ def test_a_2026_07_28_client_lists_and_calls_tools(live: Live) -> None:
         return session.protocol_version, len(tools), text
 
     version, count, text = in_session(live, alice, work, modern=True)
-    assert version == "2026-07-28" and count == 29 and "acme/infra" in text
+    assert version == "2026-07-28" and count == 30 and "acme/infra" in text
 
 
 # --- Security: untrusted content, default scope, confirmation ------------------------------------
@@ -1529,6 +1531,7 @@ def test_instructions_and_annotations_make_writes_confirmed(live: Live) -> None:
     tools = in_session(live, token_for(live.database, "alice"), work)
     writes = {t.name: t.annotations for t in tools if not t.annotations.read_only_hint}
     assert set(writes) == WRITE_TOOLS | {
+        "ask_team",
         "inbox_update",
         "inbox_delete",
         "append_page",

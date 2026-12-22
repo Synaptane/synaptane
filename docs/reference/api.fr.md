@@ -66,6 +66,8 @@ Limites `too_many_requests`, sur une fenêtre glissante :
 - **Ranger maintenant** (`POST …/tidy`) : 5 passages manuels par personne et par espace sur
   24 heures (20 pour un admin de l'organisation) ;
 - invitations : 30 par organisation et par heure ;
+- questions à l'équipe : 10 par compte et par heure, toutes interfaces confondues, et 10
+  ouvertes par espace ;
 - liens de vérification d'e-mail : 3 par compte et par heure.
 
 `secret_detected` : le contenu envoyé (dépôt, écriture de fichier) semble contenir un secret
@@ -233,6 +235,19 @@ sont lus dans le front matter de la page (`owner`, `verified`, `review_every`), 
 Chaque écriture produit un commit au nom de l'appelant, poussé aussitôt. Le message de commit
 se termine par le canal et le jeton (`Source: api`, `Via: API · <nom du jeton>`) ; la page
 apparaît comme élément `change` dans l'inbox, calculé depuis l'historique Git.
+
+## Questions à l'équipe
+
+[Questions posées à l'équipe d'un espace](../guide/questions.fr.md) ; on y répond en associant
+une page.
+
+| Méthode et chemin | Droit | Rôle |
+|---|---|---|
+| `GET …/spaces/{space}/questions?limit=50&offset=0` | lecteur | Questions, d'abord celles qui attendent, puis les dernières réglées ; le total est dans `X-Total-Count`. Pour chacune : `id`, `question`, `state` (`open`, `answered`, `lost` : la page associée a été supprimée, elle en attend une autre, `declined`), `mine` (posée par vous), `path` (page associée), `reason` (motif du refus), `asked_at`, `settled_at` (`null` tant qu'elle attend). `limit` : 50 au plus |
+| `POST …/spaces/{space}/questions` | contributeur | `{"question": "…"}` (300 caractères au plus) : pose la question et la renvoie (201). La même question, encore ouverte, est renvoyée plutôt que posée deux fois. 422 si un secret probable est détecté |
+| `POST …/spaces/{space}/questions/{id}/answer` | contributeur | `{"path": "infra/permanence.md"}` : associe la page Markdown qui répond, y compris à une question déclinée. 409 si une page est déjà associée : pour la corriger, passer cette page dans `replaces` |
+| `POST …/spaces/{space}/questions/{id}/decline` | contributeur | `{"reason": "…"}` (5 à 300 caractères, lisible par tout l'espace) : aucune page n'y répondra. 409 si la question n'attend plus |
+| `DELETE …/spaces/{space}/questions/{id}` | contributeur | Retire définitivement votre question et son texte (204) ; un admin de l'organisation, celle de n'importe qui |
 
 ## Recherche
 

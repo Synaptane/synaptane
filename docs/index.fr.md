@@ -17,6 +17,7 @@ assistant IA via MCP, et rangés chaque nuit par un agent IA. Commencez par les
 - [Suivre et corriger une note et ses pièces jointes](guide/inbox-changes.fr.md)
 - [Vérifier une version et traiter les signalements](guide/review.fr.md)
 - [Cibler la recherche et citer les pages d’un PDF](guide/retrieval.fr.md)
+- [Demander une information à l’équipe](guide/questions.fr.md)
 
 ## Administration
 

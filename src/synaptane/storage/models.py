@@ -1025,3 +1025,24 @@ class EmbeddingReservation(Base):
     )
     amount: Mapped[Decimal] = mapped_column(Numeric(20, 12))
     expires_at: Mapped[datetime]
+
+
+class KnowledgeRequest(Base):
+    """Voluntary question, outside the knowledge corpus until someone links a page."""
+
+    __tablename__ = "knowledge_requests"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    space_id: Mapped[UUID] = mapped_column(ForeignKey("spaces.id", ondelete="CASCADE"), index=True)
+    asked_by: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    question: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    answered_at: Mapped[datetime | None]
+    answered_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    path: Mapped[str | None] = mapped_column(Text)
+    # Declined by a contributor, with the reason given to the author.
+    closed_at: Mapped[datetime | None]
+    closed_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    close_reason: Mapped[str | None] = mapped_column(Text)
+    seen_at: Mapped[datetime | None]  # by the author: the answer, or the reason

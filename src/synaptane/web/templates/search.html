@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "icons.html" import icon, sep %}
+{% from "ui.html" import csrf_field with context %}
 {% block title %}{{ _("Search", context="noun") }} · Synaptane{% endblock %}
 {% block crumbs %}{{ sep() }}<span aria-current="page">{{ _("Search", context="noun") }}</span>{% endblock %}
 {% block content %}
@@ -37,5 +38,22 @@
   {% if not pending %}<li class="empty">{{ _("No results.") }}</li>{% endif %}
   {% endfor %}
 </ol>
+{% if not hits and not pending and not regex and all_spaces %}
+<details class="card section-gap-small">
+  <summary>{{ _("Ask the team") }}</summary>
+  <form method="post" action="/questions">
+    {{ csrf_field() }}
+    <div class="field"><label for="destination">{{ _("Space") }}</label>
+    <select name="destination" id="destination" required>
+      <option value="">{{ _("Choose a space") }}</option>
+      {% for address, label in all_spaces %}<option value="{{ address }}" {% if address == selected %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></div>
+    <div class="field"><label for="question">{{ _("What should the team document?") }}</label>
+    <textarea id="question" name="question" maxlength="300" required rows="2">{{ q }}</textarea>
+    <p class="muted">{{ _("Everyone in this space can read your question. An answer must link to a wiki page.") }}</p></div>
+    <button class="button button-primary">{{ _("Share this question") }}</button>
+  </form>
+</details>
+{% endif %}
 {% endif %}
 {% endblock %}

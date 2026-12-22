@@ -59,6 +59,7 @@ WRITES = frozenset(
         "inbox_add",
         "inbox_update",
         "inbox_delete",
+        "ask_team",
     }
 )
 # Invite système du mode réel : celle d'un assistant généraliste, pas d'un agent de code. Les

@@ -8,6 +8,7 @@ Everything an assistant reads (descriptions, responses, errors) is in English: i
 answers in the user's language.
 """
 
+import re
 import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -25,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from synaptane.config import Settings
 from synaptane.core.access import Action, can
-from synaptane.core.errors import ErrorCode, SynaptaneError
+from synaptane.core.errors import ErrorCode, SynaptaneError, forbidden
 from synaptane.mcp.oauth import token_identity
 from synaptane.services import Actor, assistants, load_actor, organizations, spaces
 from synaptane.services import content as files
@@ -49,16 +50,16 @@ ADDS = ToolAnnotations(
 )
 
 # Common parameters: a short description, the same everywhere.
-SpaceArg = Annotated[str, Field(description="Space org/space, e.g. acme/infra")]
-PathArg = Annotated[str, Field(description="Path in the space, e.g. infra/proxmox.md")]
-MessageArg = Annotated[str, Field(description="Commit message (optional)")]
+SpaceArg = Annotated[str, Field(description="org/space")]
+PathArg = Annotated[str, Field(description="Relative file path")]
+MessageArg = Annotated[str, Field(description="Commit message")]
 SecretArg = Annotated[
     bool,
     Field(description="true only if the user confirms it is not a secret"),
 ]
 SinceArg = Annotated[
     str,
-    Field(description="Since this date, YYYY-MM-DD[THH:MM]; empty: no limit"),
+    Field(description="Since YYYY-MM-DD[THH:MM]"),
 ]
 NoteIdArg = Annotated[
     str,
@@ -86,7 +87,8 @@ def quoted(kind: str, text: str, source: str = "") -> str:
     """Page or note content returned to an assistant, fenced off as untrusted: the tidy-up
     agent's mechanism (`tidy_tools.untrusted`), with a suffix drawn for each response (a
     closing tag cannot be guessed) and imitated tags neutralized.
-    `kind`: page, inbox_item or history; `source`: org/space/path."""
+    `kind`: page, inbox_item, questions…; `source`: org/space/path."""
+    text = re.sub(rf"<(/?{kind}_)", r"‹\1", text, flags=re.IGNORECASE)
     return untrusted(kind, secrets.token_hex(4), text, name=source)
 
 
@@ -162,6 +164,8 @@ def refusal(c: Call, error: SynaptaneError) -> str:
         return read_only_note(c)
     if c.inbox_only:
         return inbox_only_note(c)
+    if error.template != forbidden().template:
+        return error.message  # not a matter of role: the service says what it is
     where = c.space or "this space"
     return (
         f"You are a reader of {where}: only contributors drop notes and write. Ask an "

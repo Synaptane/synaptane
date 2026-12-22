@@ -31,6 +31,7 @@ from synaptane.api.groups import router as groups_router
 from synaptane.api.health import router as health_router
 from synaptane.api.hooks import router as hooks_router
 from synaptane.api.integrations import router as integrations_router
+from synaptane.api.questions import router as questions_router
 from synaptane.api.routes import api_text
 from synaptane.api.routes import router as api_router
 from synaptane.api.routines import router as routines_router
@@ -62,6 +63,7 @@ from synaptane.web import (
     oauth_pages,
     org_pages,
     pages,
+    question_pages,
     routine_pages,
     source_pages,
     space_pages,
@@ -129,6 +131,7 @@ def create_app(settings: Settings, database: Database | None = None) -> FastAPI:
     app.include_router(api_router)
     app.include_router(groups_router)
     app.include_router(content_router)
+    app.include_router(questions_router)
     app.include_router(tidy_router)
     app.include_router(vocation_router)
     app.include_router(routines_router)
@@ -138,6 +141,7 @@ def create_app(settings: Settings, database: Database | None = None) -> FastAPI:
     # Web pages, outside the OpenAPI schema. Order matters: first routes, first served.
     app.include_router(login_pages.router, include_in_schema=False)
     app.include_router(home_pages.router, include_in_schema=False)
+    app.include_router(question_pages.router, include_in_schema=False)
     app.include_router(org_pages.router, include_in_schema=False)
     app.include_router(group_pages.router, include_in_schema=False)
     app.include_router(space_pages.router, include_in_schema=False)
