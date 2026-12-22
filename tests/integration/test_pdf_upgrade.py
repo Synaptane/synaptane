@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from synaptane.extract import ExtractionFailed, Result, run_isolated
-from synaptane.services import extraction, search
+from synaptane.services import embedding_budget, extraction, search, semantic
 from synaptane.services.pdf_index import sidecar
 from synaptane.services.workspace import Workspace
 from synaptane.storage.db import Database
@@ -254,3 +254,41 @@ def test_a_text_completed_by_the_upgrade_is_indexed_again(
     run(ctx, wiki)
     assert index(database, ctx, wiki, model) == (1, 0)
     assert [heading for _, heading in _vectors(db, wiki)] == ["guide.pdf › page 1"]
+
+
+def test_resumed_pdf_keeps_its_vectors_while_the_budget_is_spent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    db: Session,
+    database: Database,
+    ctx: Workspace,
+    wiki: Wiki,
+) -> None:
+    fake_tesseract(
+        tmp_path,
+        monkeypatch,
+        "import sys\nif 'page-1.png' in sys.argv[1]: sys.exit(1)\nprint('Kubernetes first')\n",
+    )
+    sha = put(db, database, ctx, wiki, "guide.pdf", blank_pdf(90, 2))
+    run(ctx, wiki)
+    enable(db, ctx, wiki)
+    index(database, ctx, wiki, ConceptEmbedder())
+    before = _vectors(db, wiki)
+    assert len(before) == 1
+
+    fake_tesseract(tmp_path, monkeypatch, "print('Kubernetes second')\n")
+    extraction.request_pdf(ctx.extract_path(wiki.infra.id), FULL, sha)
+    run(ctx, wiki)
+
+    def spent(*args: object) -> list[list[float]]:
+        raise embedding_budget.Paused("Insufficient monthly budget for semantic search.")
+
+    repo = ctx.local_repository(wiki.infra)
+    config = semantic.config_for(db, ctx.box, wiki.infra)
+    assert config
+    assert semantic.index_space(database, ctx, wiki.infra.id, repo, config, spent) == (0, 0)
+    assert _vectors(db, wiki) == before  # still found by meaning until the budget is renewed
+    assert index(database, ctx, wiki, ConceptEmbedder()) == (1, 0)
+    after = _vectors(db, wiki)
+    assert [heading for _, heading in after] == ["guide.pdf › page 1", "guide.pdf › page 2"]
+    assert not set(after) & set(before)

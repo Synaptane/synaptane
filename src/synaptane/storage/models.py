@@ -167,6 +167,7 @@ class Space(Base):
         Boolean, default=False, server_default=false()
     )
     ai_model: Mapped[str | None] = mapped_column(String(200))  # otherwise the organization's
+    embedding_retry_after: Mapped[datetime | None]
     embeddings_enabled: Mapped[bool] = mapped_column(Boolean, default=False)  # hybrid search
     # Default review period of pages (`6m`, `1y`…); empty: never due for review
     # (a page can carry its own, `review_every` in its front matter).
@@ -458,6 +459,8 @@ class OrgEmbeddingSettings(Base):
     # Semantic search: similarity the best page must reach for meaning to count (its scale
     # depends on the model). None: it must stand out from the median of the others instead.
     meaning_min_similarity: Mapped[float | None]
+    monthly_budget: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    price_per_million: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
@@ -1010,3 +1013,15 @@ class FindingVerdict(Base):
     pages: Mapped[dict[str, str | None]] = mapped_column(JSONB, default=dict)
     decided_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     decided_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class EmbeddingReservation(Base):
+    """Short-lived allowance, never the input text."""
+
+    __tablename__ = "embedding_reservations"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    org_id: Mapped[UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    amount: Mapped[Decimal] = mapped_column(Numeric(20, 12))
+    expires_at: Mapped[datetime]

@@ -1194,13 +1194,32 @@ Page de l'organisation → **Intelligence artificielle**, rubrique « Coût et b
   sont écartés, pour ne pas relever ce tarif pour tous les modèles inconnus. Ce n'est donc pas
   un plafond : un modèle à accès restreint plus cher (`gpt-6-cyber`, 20 $ / 100 $) doit avoir
   son tarif saisi.
-- **L'indexation sémantique** compte dans la dépense du mois : jetons relevés chez le
-  fournisseur, ou estimés par excès (un jeton pour trois caractères) quand il ne les indique
-  pas, aux tarifs publics des modèles d'OpenAI, Gemini, Mistral et Voyage AI (pour un modèle
-  inconnu, le tarif le plus élevé de son fournisseur ; les jetons gratuits de Voyage AI ne
-  sont pas déduits). Ollama et les API compatibles OpenAI ne sont pas
-  comptés, ni la vectorisation des requêtes de recherche. Le budget n'arrête pas
-  l'indexation.
+- **Recherche sémantique.** Dans les réglages de l’organisation, vous pouvez fixer un
+  plafond mensuel propre à l’indexation, aux requêtes et aux tests de connexion. Le budget
+  IA global s’applique aussi. Les coûts par espace permettent de distinguer indexation,
+  requêtes, rangement et routines. Une question traitée en commun pour plusieurs espaces
+  compte une fois dans son organisation, sur le premier espace interrogé. Le compteur ne
+  conserve pas le texte de la requête.
+- Les appels payants réservent une estimation prudente avant l’envoi. Le décompte utilise
+  ensuite les jetons annoncés, à défaut une estimation. Le tarif saisi par million de jetons
+  prime sur la grille intégrée. Pour un modèle inconnu chez OpenAI, Gemini, Mistral ou Voyage
+  AI, le tarif le plus élevé de ce fournisseur sert de référence. Ollama et les API
+  compatibles sans clé sont présumés gratuits sauf tarif explicite.
+- **Une API compatible avec clé n’a pas de tarif connu.** Tant que vous ne l’avez pas saisi,
+  ses appels ne sont comptés dans aucun budget et le budget IA de l’organisation ne les arrête
+  pas, comme en 1.18. **Page de l'organisation → Recherche sémantique** affiche un
+  avertissement. Un plafond de recherche sémantique est refusé sans tarif.
+- **Un tarif vaut pour un seul modèle.** Si vous changez le fournisseur, le modèle ou
+  l’adresse de l’API en laissant le tarif affiché, la page n’enregistre rien tout de suite :
+  elle vide le tarif et demande le nouveau. Saisissez-le, même s’il est identique, ou
+  laissez-le vide pour utiliser la grille intégrée. L’adresse compte, car deux hébergeurs
+  facturent rarement le même modèle ouvert au même prix.
+- Si le solde manque, les résultats textuels restent accessibles. L’index conserve les
+  fichiers terminés. Le traitement réessaie après une réservation concurrente, au début du
+  mois UTC suivant ou après ajustement du budget. Un document dont le coût estimé dépasse
+  le plafond à lui seul nécessite une hausse du plafond ou un découpage du document.
+  Les estimations et les autres traitements IA déjà lancés peuvent créer un écart avec
+  la facture finale.
 - **Limites d'usage** : **Ranger maintenant** permet 5 passages manuels par personne et par
   espace sur 24 heures (20 pour un admin de l'organisation) ; les passages planifiés et au fil
   de l'eau ne sont pas concernés. Un compte dépose au plus 120 notes par heure dans les

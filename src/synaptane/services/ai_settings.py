@@ -180,6 +180,10 @@ def configure(
         row.budget_alert = ""  # new budget: thresholds will be reported again
         budget_change = str(monthly_budget) if monthly_budget is not None else "none"
     row.monthly_budget = monthly_budget
+    if budget_change:
+        from synaptane.services import embedding_budget
+
+        embedding_budget.resume(session, org.id)
     key_change = ""
     if api_key is not None:
         put_org_secret(session, box, org.id, AI_KEY, api_key.strip(), actor.user.id)

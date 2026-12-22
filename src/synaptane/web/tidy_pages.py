@@ -18,7 +18,7 @@ from jinja2 import pass_context
 from sqlalchemy.orm import object_session
 
 from synaptane.ai.base import SUBSCRIPTION_PROVIDERS, AIConfig, AIError
-from synaptane.ai.embeddings import check_embeddings
+from synaptane.ai.embeddings import EmbeddingConfig, check_embeddings
 from synaptane.ai.providers import check_connection
 from synaptane.core.errors import SynaptaneError, invalid
 from synaptane.services import (
@@ -485,37 +485,6 @@ def space_tidy_undo_pages(
 # --- Semantic search ------------------------------------------------------------------------------
 
 
-@router.post("/o/{org_slug}/-/embeddings")
-def org_embeddings_update(
-    page: WebPage,
-    org_slug: str,
-    csrf: Csrf,
-    provider: Annotated[str, Form()],
-    model: Annotated[str, Form()] = "",
-    base_url: Annotated[str, Form()] = "",
-    api_key: Annotated[str, Form()] = "",
-    clear_key: Annotated[bool, Form()] = False,
-    meaning_min_similarity: Annotated[str, Form()] = "",
-) -> Response:
-    actor = page.check_csrf(csrf)
-    org = organizations.get_organization(page.db, actor, org_slug)
-    try:
-        semantic.configure(
-            page.db,
-            actor,
-            page.box,
-            org,
-            provider=provider,
-            model=model,
-            base_url=base_url,
-            api_key="" if clear_key else (api_key or None),
-            meaning_min_similarity=semantic.parse_floor(meaning_min_similarity),
-        )
-    except SynaptaneError as error:
-        return failure(f"{org_url(org)}/-/embeddings", page, error)
-    return redirect(f"{org_url(org)}/-/embeddings", page, "Embedding provider saved.")
-
-
 @router.post("/o/{org_slug}/-/embeddings/test")
 async def org_embeddings_test(page: WebPage, org_slug: str, csrf: Csrf) -> Response:
     actor = page.check_csrf(csrf)
@@ -530,7 +499,14 @@ async def org_embeddings_test(page: WebPage, org_slug: str, csrf: Csrf) -> Respo
             kind="error",
         )
     try:
-        message = await run_in_threadpool(check_embeddings, config)
+        from synaptane.services import embedding_budget
+
+        def probe(cfg: EmbeddingConfig, texts: list[str]) -> list[list[float]]:
+            return embedding_budget.embed(
+                page.database.engine, page.workspace, org.id, None, "test", cfg, texts
+            )
+
+        message = await run_in_threadpool(check_embeddings, config, probe)
     except AIError as error:
         return redirect(f"{org_url(org)}/-/embeddings", page, error.label, kind="error")
     return redirect(f"{org_url(org)}/-/embeddings", page, message)

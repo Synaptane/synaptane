@@ -32,7 +32,9 @@ class ConceptEmbedder:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
 
-    def __call__(self, config: EmbeddingConfig, texts: list[str]) -> list[list[float]]:
+    def __call__(
+        self, config: EmbeddingConfig, texts: list[str], tally: Any = None
+    ) -> list[list[float]]:
         self.calls.append(texts)
         return [self.vector(text) for text in texts]
 
@@ -254,7 +256,9 @@ def test_files_are_embedded_in_batches_and_a_refused_file_is_skipped(
     enable(db, ctx, wiki)
 
     class Picky(ConceptEmbedder):
-        def __call__(self, config: EmbeddingConfig, texts: list[str]) -> list[list[float]]:
+        def __call__(
+            self, config: EmbeddingConfig, texts: list[str], tally: Any = None
+        ) -> list[list[float]]:
             if any("mot de passe" in t for t in texts):  # refused by the provider
                 self.calls.append(texts)
                 raise AIError("Embeddings refusés (400)")
@@ -308,7 +312,7 @@ def test_gemini_embeddings_and_key_help(
 
     sent: list[EmbeddingConfig] = []
 
-    def fake_check(config: EmbeddingConfig) -> str:
+    def fake_check(config: EmbeddingConfig, embedder: Any) -> str:
         sent.append(config)
         return "Connexion réussie."
 

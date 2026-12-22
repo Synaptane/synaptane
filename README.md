@@ -161,8 +161,9 @@ tools and the configuration only change in a compatible way. Every change is lis
 - **Costs.** Automatic cost estimates cover the main models of Anthropic, OpenAI, Google
   Gemini, Mistral and DeepSeek (and, for semantic search, the embedding models of OpenAI,
   Gemini, Mistral and Voyage AI), at the provider's public price in dollars counted as euros.
-  For other models, enter the price per million tokens yourself: without a price, no cost is
-  computed and no budget can apply. Vectorizing search queries is not counted.
+  Paid indexing and search queries share the monthly AI budget and can have their own
+  [additional limit](docs/admin/ai.md). Enter the price of a compatible API with a key:
+  without it, its calls are not counted. Text search continues while paid search is paused.
 - **Platforms:** Linux on x86-64 or arm64, or WSL2 on Windows. macOS is not tested.
 - **Language:** the web UI, emails, REST error messages and documentation are in English and
   French. The command line, logs and answers to AI assistants (MCP) are in English.

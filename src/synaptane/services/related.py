@@ -799,7 +799,16 @@ def text_neighbours(
     meaning = None
     if config is not None and embedder is not None and session is not None:
         try:
-            [vector] = embedder(config, [prefixes(config.model)[0] + f"{title}\n\n{text}"[:6000]])
+            from synaptane.ai import embeddings
+            from synaptane.services import embedding_budget
+
+            texts = [prefixes(config.model)[0] + f"{title}\n\n{text}"[:6000]]
+            if embedder is embeddings.embed:
+                [vector] = embedding_budget.embed(
+                    session.get_bind().engine, ws, space.org_id, space.id, "query", config, texts
+                )
+            else:
+                [vector] = embedder(config, texts)
         except (AIError, ValueError):
             vector = None
         if vector:

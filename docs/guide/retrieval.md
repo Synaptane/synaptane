@@ -33,6 +33,7 @@ before concluding that information is missing.
 | `history` | History exceeds 2,000 commits in scope or a space awaits its first sync. Narrow the folder or retry after syncing. |
 | `results` | Too many matches: paging does not reach them all. Refine the query, or narrow the folder or the date. A space gives its 60 best pages by words, and a search 100 results. |
 | `semantic` | The provider of meaning search is unavailable, or other pages are as close in meaning as the five a space suggests at most. Try exact words with `mode=text`. |
+| `budget` | Meaning search is paused. Word search still works. |
 | `pdf` | At least one PDF in scope has pages whose text could not be read. Blank pages do not count. Check the viewer for coverage. |
 
 ## Open the cited page and resume extraction

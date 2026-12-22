@@ -10,9 +10,9 @@ of the target version.
 
 ## [Unreleased]
 
-REST and MCP clients written for 1.18 keep working. When they correct a note without the
-`base_sha` they read, they get a warning (`X-Deprecated` header, `Warning:` line in MCP):
-2.0 will require it.
+Upgrading from 1.18.0 applies migration `0038`. Back up first. REST and MCP clients written
+for 1.18 keep working. When they correct a note without the `base_sha` they read, they get a
+warning (`X-Deprecated` header, `Warning:` line in MCP): 2.0 will require it.
 The worker counts the pages of the PDFs already indexed. Their text stays available meanwhile
 and their vectors are kept, so nothing is billed again unless the text itself changes.
 
@@ -27,6 +27,11 @@ and their vectors are kept, so nothing is billed again unless the text itself ch
   before an upgrade if you intentionally purged history. A renamed, linked or unreadable file
   in `recuperation/` is left out of the backup and reported (command output, worker log,
   Administration → Health, alert to the super admins); a restore leaves it in place.
+- Monthly limits cover paid embedding calls. The organization can also set a separate
+  semantic search limit. Word search continues during a pause. The calls of a compatible API
+  with a key are not counted until its price is entered: the Semantic search page says so. The
+  price is asked again when the provider, model or address changes, and a refused form keeps
+  what was typed.
 
 ## [1.18.0] - 2026-11-11
 

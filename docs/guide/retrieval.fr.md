@@ -34,6 +34,7 @@ résultats trouvés. Vérifier la cause avant de conclure à l’absence d’une
 | `history` | L’historique dépasse 2 000 commits dans le périmètre, ou un espace attend sa première synchronisation. Cibler un dossier ou réessayer après synchronisation. |
 | `results` | Trop de correspondances : la pagination ne les atteint pas toutes. Préciser la requête, ou cibler un dossier ou une date. Un espace donne ses 60 meilleures pages par les mots, et une recherche 100 résultats. |
 | `semantic` | Le fournisseur de la recherche par le sens est indisponible, ou d’autres pages sont aussi proches par le sens que les cinq proposées au plus par espace. Essayer les termes exacts avec `mode=text`. |
+| `budget` | La recherche par le sens est suspendue. La recherche par mots reste disponible. |
 | `pdf` | Au moins un PDF du périmètre a des pages dont le texte n’a pas pu être lu. Les pages vides ne comptent pas. Vérifier la couverture dans la visionneuse. |
 
 ## Ouvrir la page citée et reprendre une extraction

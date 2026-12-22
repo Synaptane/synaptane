@@ -43,7 +43,15 @@ from synaptane.ai.base import AIError
 from synaptane.ai.embeddings import Embedder, EmbeddingConfig, prefixes
 from synaptane.core import markdown
 from synaptane.core.errors import SynaptaneError, invalid, not_found, unavailable
-from synaptane.services import Actor, activity, freshness, reports, semantic, spaces
+from synaptane.services import (
+    Actor,
+    activity,
+    embedding_budget,
+    freshness,
+    reports,
+    semantic,
+    spaces,
+)
 from synaptane.services.activity import LastEdit
 from synaptane.services.content import content_path
 from synaptane.services.extraction import INCOMPLETE_PDFS, pdf_index, read_json
@@ -946,17 +954,27 @@ def _semantic_lists(
     """Pages close in meaning (see `semantic.nearest`), for the spaces where embeddings are on.
 
     The question is embedded once per configuration (organization)."""
-    by_config: dict[EmbeddingConfig, list[Space]] = {}
+    by_config: dict[tuple[UUID, EmbeddingConfig], list[Space]] = {}
     for space in spaces_:
         if scopes[space.id].changed == frozenset():
             continue
         config = semantic.config_for(session, ws.box, space)
         if config is not None:
-            by_config.setdefault(config, []).append(space)
+            by_config.setdefault((space.org_id, config), []).append(space)
     results: dict[UUID, tuple[list[semantic.SemanticHit], semantic.SemanticHit | None]] = {}
-    for config, members in by_config.items():
+    for (org_id, config), members in by_config.items():
         try:
-            [vector] = embedder(config, [prefixes(config.model)[0] + query.text])
+            texts = [prefixes(config.model)[0] + query.text]
+            if embedder is embeddings.embed:
+                session.commit()
+                [vector] = embedding_budget.embed(
+                    session.get_bind().engine, ws, org_id, members[0].id, "query", config, texts
+                )
+            else:
+                [vector] = embedder(config, texts)
+        except embedding_budget.Paused:
+            incomplete.add("budget")
+            continue
         except AIError:
             incomplete.add("semantic")
             continue  # word search remains available

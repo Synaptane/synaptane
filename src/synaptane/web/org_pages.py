@@ -1,5 +1,6 @@
 """An organization's pages: settings, members, AI, embeddings, webhooks."""
 
+import base64
 from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -17,6 +18,7 @@ from synaptane.services import (
     accounts,
     ai_settings,
     budget,
+    embedding_budget,
     forges,
     git_sync,
     groups,
@@ -165,21 +167,121 @@ def organization_ai_page(page: WebPage, org_slug: str) -> Response:
     )
 
 
-@router.get("/o/{org_slug}/-/embeddings", response_class=HTMLResponse)
-def organization_embeddings_page(page: WebPage, org_slug: str) -> Response:
-    actor = page.user_actor()
-    org = organizations.get_organization(page.db, actor, org_slug)
+def _embeddings_page(
+    page: Page, actor: Actor, org: Organization, status_code: int = 200, **extra: object
+) -> HTMLResponse:
     manage = can(actor.access, Action.MANAGE_ORG, org_id=org.id)
+    view = semantic.view(page.db, actor, page.box, org) if manage else None
     return _org_page(
         page,
         actor,
         org,
         "semantic",
         "org-embeddings.html",
-        embeddings=semantic.view(page.db, actor, page.box, org) if manage else None,
+        status_code,
+        embeddings=view,
+        price_for=semantic.billed_model(view.provider, view.model, view.base_url) if view else "",
         embedding_providers=EMBEDDING_PROVIDERS,
+        space_costs=embedding_budget.by_space(page.db, org.id) if manage else [],
+        embedding_costs=embedding_budget.totals(page.db, org.id) if manage else {},
         default_models=DEFAULT_EMBEDDING_MODELS,
+        **extra,
     )
+
+
+@router.get("/o/{org_slug}/-/embeddings", response_class=HTMLResponse)
+def organization_embeddings_page(page: WebPage, org_slug: str) -> Response:
+    actor = page.user_actor()
+    org = organizations.get_organization(page.db, actor, org_slug)
+    return _embeddings_page(page, actor, org)
+
+
+def _pending_key(page: Page, context: str, sealed: str) -> str:
+    """Key typed in a form that was shown again: it travels encrypted, never in clear."""
+    try:
+        return page.box.decrypt(base64.urlsafe_b64decode(sealed), context)
+    except Exception:  # noqa: BLE001 — none, damaged, or typed for another destination
+        return ""
+
+
+@router.post("/o/{org_slug}/-/embeddings", response_class=HTMLResponse)
+def organization_embeddings_save(
+    page: WebPage,
+    org_slug: str,
+    csrf: Csrf,
+    provider: Annotated[str, Form()],
+    model: Annotated[str, Form()] = "",
+    base_url: Annotated[str, Form()] = "",
+    api_key: Annotated[str, Form()] = "",
+    pending_key: Annotated[str, Form()] = "",
+    clear_key: Annotated[bool, Form()] = False,
+    meaning_min_similarity: Annotated[str, Form()] = "",
+    monthly_budget: Annotated[str, Form()] = "",
+    price_per_million: Annotated[str, Form()] = "",
+    price_shown: Annotated[str, Form()] = "",
+    price_for: Annotated[str, Form()] = "",
+) -> Response:
+    """`price_shown` and `price_for`: the price the form displayed and the model it belongs to.
+    Left as displayed, it is not applied to another model: the form comes back without it, and
+    whatever is entered then is taken, the same price included."""
+    actor = page.check_csrf(csrf)
+    org = organizations.get_organization(page.db, actor, org_slug)
+    saved = semantic.view(page.db, actor, page.box, org)  # access check
+    # Like a saved key, a key typed for one destination is never sent to another.
+    context = f"embeddings-form:{org.id}:{actor.user.id}:{provider}:{base_url.strip()}"
+    key = "" if clear_key else (api_key or _pending_key(page, context, pending_key))
+    chosen = semantic.billed_model(provider, model, base_url)
+
+    def again(price: str, **extra: object) -> Response:
+        """Nothing is saved: the form as typed."""
+        page.db.rollback()
+        sealed = page.box.encrypt(key, context) if key else b""
+        typed = {
+            "provider": provider,
+            "model": model,
+            "base_url": base_url,
+            "pending_key": base64.urlsafe_b64encode(sealed).decode(),
+            "clear_key": clear_key,
+            "meaning_min_similarity": meaning_min_similarity,
+            "monthly_budget": monthly_budget,
+            "price": price,
+            "price_for": chosen,
+        }
+        return _embeddings_page(page, actor, org, 400, typed=typed, **extra)
+
+    try:
+        price = ai_settings.amount(price_per_million, "Input price")
+        if price_for:
+            untouched = price_per_million == price_shown
+        else:  # sent without the form: compared with what is saved
+            untouched = saved is not None and price == saved.price_per_million
+            if saved:
+                price_for = semantic.billed_model(saved.provider, saved.model, saved.base_url)
+        if price is not None and untouched and price_for != chosen:
+            return again(
+                "",
+                refused_price=price,
+                refused_from=price_for,
+                public_price=embedding_budget.rate_of(
+                    provider, semantic.model_of(provider, model), None
+                ),
+            )
+        semantic.configure(
+            page.db,
+            actor,
+            page.box,
+            org,
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            api_key="" if clear_key else (key or None),
+            meaning_min_similarity=semantic.parse_floor(meaning_min_similarity),
+            monthly_budget=ai_settings.amount(monthly_budget, "Monthly budget"),
+            price_per_million=price,
+        )
+    except SynaptaneError as error:
+        return again(price_per_million, error=error)
+    return redirect(f"{org_url(org)}/-/embeddings", page, "Embedding provider saved.")
 
 
 @router.get("/o/{org_slug}/-/webhooks", response_class=HTMLResponse)
