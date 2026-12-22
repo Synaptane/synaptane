@@ -66,10 +66,13 @@ jobs:
       # Known vulnerabilities of the locked dependencies (all of them, development tools
       # included: they run here with the CI's permissions). Nothing is installed or resolved:
       # pip-audit reads the exact versions and hashes from uv.lock.
+      # Ignored, as no version fixes it yet: a crash in Pillow's ImageMath (integer division),
+      # which Synaptane does not use. Remove the exception once a fixed Pillow is released.
       - name: pip-audit (Python dependencies)
         run: |
           uv export --locked --all-groups --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/requirements.txt"
-          uv run --locked pip-audit --disable-pip --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+          uv run --locked pip-audit --disable-pip --require-hashes --ignore-vuln CVE-2026-137940 \
+            -r "$RUNNER_TEMP/requirements.txt"
 
   image:
     runs-on: ubuntu-24.04
