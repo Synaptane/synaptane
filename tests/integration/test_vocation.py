@@ -26,6 +26,7 @@ from tests.integration.gitutil import Remote
 from tests.integration.test_mcp import Live, live, mcp_calls  # noqa: F401 — shared fixture
 from tests.integration.test_tidy import Scripted, configure_ai, deposit_note
 from tests.integration.test_web import csrf, login
+from tests.integration.waiting import HTTP_TIMEOUT
 from tests.integration.wikidata import Wiki
 
 VOCATION = "# Vocation\n\n## Ce qu'on y range\n\n- Les serveurs, une fiche par machine.\n"
@@ -503,6 +504,7 @@ def test_mcp_lists_an_excerpt_and_reads_the_whole_vocation(live: Live) -> None: 
         f"{live.url}{API}/vocation",
         headers={"Authorization": f"Bearer {root}"},
         json={"text": vocation.template("infra").text_for("fr")},
+        timeout=HTTP_TIMEOUT,
     )
     assert put.status_code == 200, put.text
     listed_after, whole, other = mcp_calls(

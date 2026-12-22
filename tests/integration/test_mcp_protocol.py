@@ -22,6 +22,7 @@ from tests.integration import test_mcp
 from tests.integration.conftest import actor_of, token_for
 from tests.integration.gitutil import git, workspace_for
 from tests.integration.test_mcp import Live, mcp_calls, oauth_tokens
+from tests.integration.waiting import HTTP_TIMEOUT
 
 live = test_mcp.live  # shared fixture: real HTTP server, space acme/infra
 INFRA: dict[str, object] = {"space": "acme/infra"}
@@ -40,6 +41,7 @@ def ping(live: Live, token: str) -> int:
         f"{live.url}/mcp",
         json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
         headers={"Authorization": f"Bearer {token}"},
+        timeout=HTTP_TIMEOUT,
     )
     return response.status_code
 

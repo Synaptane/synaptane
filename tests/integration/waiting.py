@@ -12,6 +12,8 @@ import pytest
 import uvicorn
 
 STARTUP_TIMEOUT = 10.0  # seconds
+# Requests to that server: httpx2's default (5 s) is too short on a loaded CI runner.
+HTTP_TIMEOUT = 30.0  # seconds
 
 
 def wait_until_started(
