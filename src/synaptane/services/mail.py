@@ -330,16 +330,15 @@ _TEXTS = {
     "review_reminder": {
         "fr": (
             "Pages à revoir : {count}",
-            "Bonjour,\n\nVous êtes propriétaire de pages dont la vérification est échue. "
-            "Relisez-les, corrigez ce qui a changé, puis choisissez « Marquer comme vérifiée » "
-            "dans le menu ⋮ de la page (ou confiez-les à quelqu'un d'autre) :\n\n{pages}\n\n"
-            "Pour ne plus recevoir ces e-mails : {account}\n",
+            "Bonjour,\n\nCes pages vous sont confiées pour relecture. Traitez chaque "
+            "signalement sur la page, puis vérifiez le texte à jour dans le menu ⋮.\n\n"
+            "{pages}\n\nPour ne plus recevoir ces e-mails : {account}\n",
         ),
         "en": (
             "Pages to review: {count}",
-            "Hello,\n\nYou own pages whose verification is overdue. Read them again, fix what "
-            "changed, then choose “Mark as verified” in the page's ⋮ menu (or hand them over to "
-            "someone else):\n\n{pages}\n\nTo stop receiving these emails: {account}\n",
+            "Hello,\n\nThese pages need your review. Address each report on the page, then "
+            "verify the updated text in the ⋮ menu.\n\n{pages}\n\n"
+            "To stop receiving these emails: {account}\n",
         ),
     },
     "alert_sync_error": {

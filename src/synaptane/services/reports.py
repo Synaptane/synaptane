@@ -3,7 +3,7 @@
 A reader cannot change a page, but often sees first that it no longer holds: they report it,
 with what is wrong. The report is shown on the page to everyone, flags it in search and in
 the space's health, and reaches assistants (`read`, `search`, `fetch`). It stays open until
-the page is verified ("Mark as verified": someone reread it), a contributor dismisses it, or
+a contributor closes it explicitly (separately from page verification), or
 its author withdraws it. One open report per person and page: reporting again updates it.
 """
 
@@ -118,7 +118,15 @@ def open_counts(session: Session, space_ids: Iterable[UUID]) -> dict[tuple[UUID,
     return {(space_id, path): count for space_id, path, count in rows}
 
 
-def resolve(session: Session, actor: Actor, space: Space, path: str, resolution: str) -> int:
+def resolve(
+    session: Session,
+    actor: Actor,
+    space: Space,
+    path: str,
+    resolution: str,
+    *,
+    report_id: UUID | None = None,
+) -> int:
     """Closes the open reports of a page; returns how many. `verified` and `dismissed`
     close them all (contributor); `withdrawn`, only the person's own."""
     if resolution == WITHDRAWN:
@@ -130,16 +138,27 @@ def resolve(session: Session, actor: Actor, space: Space, path: str, resolution:
         PageReport.path == path,
         PageReport.resolved_at.is_(None),
     )
+    if report_id is not None:
+        query = query.where(PageReport.id == report_id)
     if resolution == WITHDRAWN:
         query = query.where(PageReport.reported_by == actor.user.id)
     result = session.execute(
         query.values(resolved_at=utcnow(), resolved_by=actor.user.id, resolution=resolution)
     )
     count = int(getattr(result, "rowcount", 0) or 0)
-    if count == 0 and resolution != VERIFIED:
+    if count == 0 and resolution == VERIFIED:
+        return 0  # a page verified without any open report
+    if count == 0:
         raise not_found("No open report on this page.")
-    if count:
-        audit(session, actor, f"page.report_{resolution}", space=space, path=path, count=count)
+    audit(
+        session,
+        actor,
+        f"page.report_{resolution}",
+        space=space,
+        path=path,
+        count=count,
+        report_id=report_id if report_id else "all",
+    )
     return count
 
 
@@ -154,3 +173,16 @@ def follow_move(session: Session, space: Space, old: str, new: str) -> None:
         )
         .values(path=new)
     )
+
+
+def median_hours(session: Session, actor: Actor, space: Space) -> float | None:
+    """Historical time to disposition in this space. Exclude reader withdrawals."""
+    require(actor.access, Action.READ_SPACE, org_id=space.org_id, space_id=space.id)
+    seconds = func.extract("epoch", PageReport.resolved_at - PageReport.created_at)
+    median = session.scalar(
+        select(func.percentile_cont(0.5).within_group(seconds)).where(
+            PageReport.space_id == space.id,
+            PageReport.resolution.in_((VERIFIED, DISMISSED)),
+        )
+    )
+    return round(float(median) / 3600, 1) if median is not None else None

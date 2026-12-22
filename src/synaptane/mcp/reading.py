@@ -51,7 +51,7 @@ LINKS_SHOWN = 20  # outgoing and incoming links in the `read` header
 def _verification_header(c: Call, space: Space, file: files.File, text: str) -> str:
     """Lines of the `read` header about a page's verification: date, owner, due date, and an
     instruction when it is stale or modified since."""
-    state = freshness.of_text(text, space.review_every or "", freshness.today_for(space))
+    state = freshness.file_state(c.ws, space, file.path, text)
     if state.verified is None:
         line = "verified: never"
         return line + (f" (owner: {state.owner})\n" if state.owner else "\n")
@@ -65,13 +65,10 @@ def _verification_header(c: Call, space: Space, file: files.File, text: str) -> 
         )
     elif state.due:
         lines.append(f"review_due: {state.due.isoformat()}")
-    last = files.last_change(c.actor, c.ws, space, file.path)
-    if (
-        last is not None
-        and last.date[:10] > state.verified.isoformat()
-        and not last.subject.startswith(freshness.VERIFICATION_SUBJECTS)
-    ):
-        lines.append(f"modified_since_verification: true ({last.date[:10]})")
+    if state.state == "modified":
+        lines.append("modified_since_verification: true (current text unverified; say so)")
+    elif state.state == "unknown":
+        lines.append("reviewed_version_unknown: true (current text unverified; say so)")
     return "\n".join(lines) + "\n"
 
 
@@ -190,6 +187,7 @@ def _fetch_freshness(state: freshness.Freshness) -> dict[str, object]:
     """Verification of a page in the `fetch` metadata (empty fields omitted)."""
     found = state.as_dict()
     return {
+        "verification_state": state.state,
         "verified": found["verified"],
         "stale": found["stale"],
         **{k: found[k] for k in ("verified_at", "owner", "review_due") if found[k]},
@@ -211,16 +209,27 @@ def _reported(c: Call, space: Space, path: str) -> dict[str, object]:
     return {"reported_outdated": len(found)} if found else {}
 
 
-def _reports_header(c: Call, space: Space, path: str) -> str:
+def _reports_header(kit: Kit, c: Call, space: Space, path: str) -> str:
     """Open reports that the page is outdated: their count, then what their authors wrote
     (untrusted text)."""
     found = reports.open_reports(c.session, c.actor, space, path)
     if not found:
         return ""
-    lines = [f"{r.at.date().isoformat()} {r.by or 'a former member'}: {r.reason}" for r in found]
+    lines = [  # one line each: a reason cannot pass for another report
+        f"report_id {r.id}: {r.at.date().isoformat()} {r.by or 'a former member'}: "
+        + " ".join(r.reason.split())
+        for r in found
+    ]
+    close = (
+        "; verify_page with a `report_id` closes one, once the user confirms it is settled"
+        if kit.can_write(c, space)
+        else ""
+    )
     return (
         f"reported_outdated: {len(found)} (readers say it no longer holds: say so when citing "
-        "the page)\n" + quoted("reports", "\n".join(lines), f"{space.address}/{path}") + "\n"
+        f"the page{close})\n"
+        + quoted("reports", "\n".join(lines), f"{space.address}/{path}")
+        + "\n"
     )
 
 
@@ -350,7 +359,7 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
                 header += f" (AI: {edit.origin})\n" if edit.ai else "\n"
             if file.kind == "markdown" and text is not None and not commit:
                 header += _verification_header(c, found, file, text)
-                header += _reports_header(c, found, file.path)
+                header += _reports_header(kit, c, found, file.path)
             if pdf_page is not None and (file.kind != "pdf" or commit):
                 raise ToolError("pdf_page only applies to current PDFs.")
             if file.kind == "pdf" and not commit:
@@ -480,6 +489,7 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
                     "path": hit.path,
                     "score": round(hit.score, 3),
                     "match": hit.match,
+                    **({"verification_state": hit.freshness.state} if hit.freshness else {}),
                     "verified": hit.verified,
                     "stale": hit.stale,
                     **_edit_fields(hit.edit),
@@ -627,9 +637,7 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
             title = title_of(text or "", file.name) if file.kind == "markdown" else file.name
             state = None
             if file.kind == "markdown" and text is not None:
-                state = freshness.of_text(
-                    text, found.review_every or "", freshness.today_for(found)
-                )
+                state = freshness.file_state(c.ws, found, file.path, text)
             document = {
                 "id": f"{org_slug}/{space_slug}/{file.path}",
                 "title": title,

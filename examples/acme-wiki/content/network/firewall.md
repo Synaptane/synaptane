@@ -2,6 +2,7 @@
 owner: Inès Petit
 verified: 2025-02-10
 review_every: 6m
+verified_sha256: f4cf8a568a4d8bae0a5380bd1e9f2bc35ff65444d114abaf85ab5f93b6dfdc5d
 ---
 # Firewall
 

@@ -136,6 +136,10 @@ def _page(
         trust.append(f"PDF text available for {hit.coverage['read']}/{hit.coverage['total']} pages")
     if hit.reported:
         trust.append(f"reported outdated ×{hit.reported}: say so when citing it")
+    if hit.freshness and hit.freshness.state == "modified":
+        trust.append("modified since verification: current text unverified")
+    elif hit.freshness and hit.freshness.state == "unknown":
+        trust.append("reviewed version unknown: current text unverified")
     if hit.stale:
         trust.append("due for review: may be outdated")
     elif hit.verified:

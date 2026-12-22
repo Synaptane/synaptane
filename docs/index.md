@@ -15,6 +15,7 @@ and the big picture.
   health, search.
 
 - [Track and edit an inbox note and its attachments](guide/inbox-changes.md)
+- [Verify a revision and resolve reports](guide/review.md)
 - [Scope a search and cite PDF pages](guide/retrieval.md)
 
 ## Administrators

@@ -259,7 +259,7 @@ Ce qui est converti :
   `Tâches.csv` et `Tâches_all.csv`, c'est le `_all`, complet, qui sert. Les propriétés de chaque
   ligne vont dans le front matter de sa page (`Status: "Done"`), déplacées depuis les lignes que
   Notion écrit sous le titre ; une propriété nommée comme un champ de vérification de Synaptane
-  (`owner`, `verified`, `review_every`, `reconfirmed`) devient `owner (Notion)`, pour ne pas
+  (`owner`, `verified`, `review_every`, `reconfirmed`, `verified_sha256`) devient `owner (Notion)`, pour ne pas
   être prise pour lui. Une cellule de plus de 128 Kio est raccourcie dans la page d'index et le
   front matter, et le contrôle le signale.
 - **Blocs** : les encadrés (`<aside>`) deviennent des encadrés, les blocs dépliables
@@ -328,59 +328,29 @@ vérifiée, si elle est à revoir. Tout est dans le front matter de la page, don
 ---
 owner: ada            # identifiant d'un compte, ou nom libre
 verified: 2026-10-03  # date de la dernière vérification
+verified_sha256: …    # empreinte inscrite par Synaptane
 review_every: 6m      # 90d, 12w, 6m, 1y ; absent : celle de l'espace ; never : jamais
 ---
 # Procédure de bascule
 ```
 
-- **État** d'une page Markdown : **vérifiée** (une date, et l'échéance pas encore passée),
-  **à revoir** (échéance passée) ou **jamais vérifiée**. Sans périodicité, ni la sienne ni
-  celle de l'espace, une page vérifiée le reste. Les autres fichiers n'ont pas d'état.
-- **Dans la page** : un badge discret dans la barre du haut, « Vérifiée le 3 oct. · Ada »
-  en vert, ou « À revoir depuis le … » en ambre ; rien pour une page jamais vérifiée. Le
-  détail (propriétaire, échéance, périodicité, « modifiée depuis la vérification ») est en tête
-  du menu ⋮, et au survol du badge. Sur mobile, le badge se réduit à son pictogramme.
-- **Marquer comme vérifiée** (contributeurs, menu ⋮) : relisez la page, puis le bouton
-  inscrit la date du jour dans `verified` ; une page sans propriétaire devient la vôtre. Le
-  même formulaire choisit le propriétaire (un compte de l'espace, ou un nom libre) et la
-  périodicité ; « Enregistrer » les change sans dater. C'est un commit à votre nom
-  (`Page verified: <chemin>`, ou `Page tracking updated: <chemin>` quand seuls le propriétaire
-  ou la périodicité changent) qui ne touche que les lignes de ces trois champs : le reste du
-  texte est gardé à l'octet près, et le bloc est créé en tête s'il n'existe pas. Un tel commit
-  ne compte pas comme une modification pour « modifiée depuis la vérification » ; ceux écrits
-  en français par les versions antérieures (sujets commençant par `Page vérifiée` ou
-  `Suivi de la page mis à jour`) non plus : ils sont toujours reconnus.
-- **Rangement** : un commit qui ne change que ces trois champs n'est pas une modification à
-  examiner (le contenu est comparé, pas l'auteur ni le message : la même chose poussée
-  depuis Git est reconnue aussi). Une page modifiée puis vérifiée reste à examiner.
-- **Agents IA** : l'agent de rangement et les assistants (MCP) ne peuvent ni effacer ni
-  changer ces champs en réécrivant une page : ils sont rétablis. Une page modifiée par l'agent
-  reste vérifiée ; la page indique « modifiée depuis la vérification » (comparaison à la
-  journée), à son propriétaire de la relire.
-- **Listes et recherche** : une marque verte (vérifiée) ou ambre (à revoir) suit le nom de
-  la page dans les dossiers et dans les résultats. La recherche classe un peu plus haut les
-  pages vérifiées et à jour (+10 %), un peu plus bas les pages à revoir (−7 %) : le facteur
-  est multiplicatif, la pertinence reste le premier critère.
-- **Périodicité de l'espace** : *Paramètres → Général*, « Pages vérifiées : à revoir »
-  (1, 3 ou 6 mois, 1 ou 2 ans, ou jamais). Une page qui porte `review_every` garde la sienne.
-- **Signaler comme obsolète** (toute personne qui lit la page, menu ⋮) : dites ce qui n'est
-  plus juste. La page affiche alors à tous un bandeau avec les signalements (qui, quand,
-  pourquoi), la recherche la marque « signalée obsolète », l'onglet **Santé** de l'espace la
-  liste, et les assistants le voient. Un signalement reste ouvert jusqu'à ce que quelqu'un
-  **vérifie** la page (relue et jugée juste), qu'un contributeur l'**écarte** (la page est
-  toujours juste), ou que son auteur le retire. Une page déplacée garde ses signalements.
-- **Une page qui tient attend plus longtemps** : vérifiée de nouveau sans changement depuis sa
-  vérification précédente, sa périodicité double (6 mois, puis 1 an, puis 2 ans au plus), et
-  `reconfirmed: N` dans son front matter compte ces vérifications successives. Une
-  modification de la page, par qui que ce soit, ou une périodicité choisie à la main repart
-  de sa périodicité. « Sans changement » compare le texte à celui qu'avait la page lors de sa
-  dernière vérification, pas les messages de commit.
-- **Rappels** : l'accueil liste, dans « En attente », les pages à revoir dont vous êtes
-  propriétaire (reconnu par votre identifiant ou votre adresse e-mail). Un e-mail groupé part
-  au plus une fois par semaine, un jour ouvré, à chaque propriétaire de pages échues (adresse
-  vérifiée ; décochez **Recevoir les e-mails des routines de mes espaces** dans *Mon compte*
-  pour ne plus le recevoir).
-  La routine **Contrôle de cohérence** reçoit la liste des pages à revoir.
+- **Marquer comme vérifiée** dans le menu ⋮ enregistre la date et l’empreinte du contenu
+  relu. Si la page a changé pendant votre lecture, comparez les différences puis relisez-la.
+  Sans propriétaire, elle devient la vôtre. **Enregistrer** modifie le propriétaire ou la
+  périodicité sans vérifier le texte.
+- Le badge vert désigne la version vérifiée à jour. Une modification du texte par une
+  personne ou une IA conserve la date historique et enlève le badge vert, même le jour
+  de la vérification. La recherche accorde 10 % de bonus aux versions vérifiées à jour et
+  retire 7 % aux pages échues. Les assistants reçoivent le même état.
+- Une nouvelle vérification sans changement à une date ultérieure double la périodicité,
+  jusqu’à deux ans. Le choix de l’espace se règle dans *Paramètres → Général*.
+- Tout lecteur peut **Signaler comme obsolète** dans le menu ⋮ ou retirer son signalement.
+  Les contributeurs peuvent clôturer chaque motif séparément. Vérifier la page laisse les
+  signalements ouverts. L’accueil et les rappels donnent la priorité aux pages signalées.
+  L’e-mail hebdomadaire ne contient que les pages échues ou signalées, jamais une page
+  seulement modifiée.
+- [Relire une version, gérer les signalements et adapter un client REST ou MCP](review.fr.md)
+  détaille les destinataires, les anciennes pages et les règles de comparaison.
 
 La vocation de l'espace peut dire quelles pages doivent être vérifiées, et par qui (la
 plupart des modèles le proposent dans leur section « Ce qui compte le plus », « What matters
@@ -394,8 +364,8 @@ dernier commit :
 - **pages orphelines** : aucune autre page n'y mène (les `README.md` et `index.md` de dossier
   ne comptent pas) ;
 - **pages vides** ou **sans titre** (ni `# Titre`, ni `title:` dans le front matter) ;
-- **pages à revoir** : vérifiées, mais l'échéance de vérification est passée (propriétaire et
-  date), et parmi les pages vérifiées, celles **sans propriétaire** ;
+- **pages à revoir** : échues, modifiées ou de version vérifiée inconnue (sauf les pages en
+  `review_every: never`), et parmi les pages vérifiées, celles **sans propriétaire** ;
 - **pages anciennes** : non modifiées depuis 3, 6, 12 ou 24 mois, d'après Git ;
 - **tableaux qui divergent** : deux pages ont chacune un tableau sur les mêmes choses (même
   première colonne, au moins deux lignes en commun, une colonne de même nom) et donnent une

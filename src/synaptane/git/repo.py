@@ -947,6 +947,66 @@ class Repository:
         ).stdout
         return [replace(commit, paths=commit.paths[:1] or (path,)) for commit, _ in parse_log(out)]
 
+    def file_versions(
+        self, paths: list[str], rev: str, limit: int
+    ) -> dict[str, tuple[list[str], bool]]:
+        """For each file, the hashes of its versions up to `rev`, most recent first (`limit` at
+        most), and True if they end where it was created, perhaps from another file: only
+        `history` follows it further. A single walk, whatever the number of files; every branch
+        merged is walked (`--full-history`), as `history` does."""
+        found: dict[str, tuple[list[str], bool]] = {path: ([], False) for path in paths}
+        if not paths:
+            return found
+        # Beyond that, the folders in common: a command line has a maximal length.
+        shown = (
+            [safe_path(path) for path in paths]
+            if len(paths) <= 100
+            else sorted({path.split("/", 1)[0] for path in paths})
+        )
+        out = self._git(
+            "log",
+            "--full-history",
+            "--no-merges",
+            "--no-renames",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--format=%x01%P",
+            rev,
+            "--",
+            *shown,
+        ).stdout
+        wanted = {path.encode(): path for path in paths}
+        parents = b""
+        tokens = iter(out.split(b"\0"))
+        for token in tokens:
+            token = token.removeprefix(b"\n")
+            if token.startswith(b"\x01"):
+                parents = token[1:]
+            elif token.startswith(b":"):  # :mode mode hash hash status, then the path
+                _, _, _, sha, status = token.split()
+                path = wanted.get(next(tokens, b""))
+                if path is None:
+                    continue
+                versions, created = found[path]
+                if created or len(versions) >= limit:
+                    continue
+                versions.append(sha.decode())
+                # In the very first commit, nothing can come before.
+                found[path] = versions, status == b"A" and bool(parents)
+        return found
+
+    def blob_sizes(self, shas: list[str]) -> dict[str, int]:
+        """Size of files given by their hash, in a single call; a missing one is omitted."""
+        request = "".join(f"{sha}\n" for sha in dict.fromkeys(shas))
+        out = self._git(
+            "cat-file",
+            "--batch-check=%(objectname) %(objecttype) %(objectsize)",
+            stdin=request.encode(),
+        ).stdout
+        lines = (line.split() for line in out.decode().splitlines())
+        return {w[0]: int(w[2]) for w in lines if len(w) == 3 and w[1] == "blob"}
+
     def last_changes(
         self, prefix: str, rev: str = "HEAD", since: str | None = None
     ) -> dict[str, str]:

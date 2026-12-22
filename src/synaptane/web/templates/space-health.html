@@ -15,7 +15,7 @@
 {% if report is none %}
 <div class="notice notice-warning">{{ _("The space has not been synchronized yet: nothing to check for now.") }}</div>
 {% else %}
-<p>{{ _(pl(report.pages, "{n} page checked", "{n} pages checked"), n=report.pages) }} · {% if report.problems %}<strong>{{ _(pl(report.problems, "{n} item to check", "{n} items to check"), n=report.problems) }}</strong>{% else %}{{ _("Nothing to check.") }}{% endif %}{% if report.commit %} · <code>{{ report.commit[:10] }}</code>{% endif %}</p>
+<p>{{ _(pl(report.pages, "{n} page checked", "{n} pages checked"), n=report.pages) }} · {% if to_check %}<strong>{{ _(pl(to_check, "{n} item to check", "{n} items to check"), n=to_check) }}</strong>{% else %}{{ _("Nothing to check.") }}{% endif %}{% if report.commit %} · <code>{{ report.commit[:10] }}</code>{% endif %}</p>
 
 <section class="card section-gap-small" aria-labelledby="health-broken">
   <h3 id="health-broken">{{ _("Broken links") }} <span class="badge badge-quiet">{{ report.broken|length }}</span></h3>
@@ -84,8 +84,9 @@
 
 <section class="card" id="health-reported" aria-labelledby="health-reports">
   <h3 id="health-reports">{{ _("Reported as outdated") }} <span class="badge badge-quiet">{{ reported|length }}</span></h3>
+  {% if median_hours is not none %}<p class="muted">{{ _("Median time to resolve a report: {hours} h", hours=median_hours) }}</p>{% endif %}
   {% if reported %}
-  <p class="muted">{{ _("Readers say these pages no longer hold. Reread each one: “Mark as verified” closes its reports.") }}</p>
+  <p class="muted">{{ _("Open the page to resolve reports individually. Verifying a page leaves reports open.") }}</p>
   <div class="table-scroll"><table class="health-table">
     <thead><tr><th>{{ _("Page") }}</th><th>{{ _("Latest report") }}</th></tr></thead>
     <tbody>{% for path, items in reported[:shown] %}<tr><td>{{ page_link(path) }}{% if items|length > 1 %} <span class="badge badge-quiet">{{ items|length }}</span>{% endif %}</td><td>{{ items[0].by or _("a former member") }} · <time datetime="{{ items[0].at.isoformat() }}" data-local="date">{{ items[0].at.strftime('%Y-%m-%d') }}</time> · {{ _("“{reason}”", reason=items[0].reason) }}</td></tr>{% endfor %}</tbody>
@@ -95,7 +96,7 @@
 </section>
 
 <section class="card" id="health-review" aria-labelledby="health-due">
-  <h3 id="health-due">{{ _("Pages to review") }} <span class="badge badge-quiet">{{ report.due|length }}</span></h3>
+  <h3 id="health-due">{{ _("Pages to review") }} <span class="badge badge-quiet">{{ report.due|length + changed|length }}</span></h3>
   <p class="muted">{{ _(pl(report.verified, "{n} verified, up-to-date page.", "{n} verified, up-to-date pages."), n=report.verified) }} {% if report.review_every %}{{ _("Space review period: {period}.", period=period_label(report.review_every)) }}{% else %}{{ _("With no review period set for the space, only pages that have their own (review_every) become due for review.") }}{% endif %}{% if can(actor.access, Action.MANAGE_ORG, org_id=space.org_id) %} <a href="{{ base }}/-/settings">{{ _("Change", context="link") }}</a>{% endif %}</p>
   {% if report.due %}
   <div class="table-scroll"><table class="health-table">
@@ -103,7 +104,13 @@
     <tbody>{% for item in report.due[:shown] %}<tr><td>{{ page_link(item.path) }}</td><td>{% if item.owner %}{{ owner_label(item.owner) }}{% else %}<span class="muted">—</span>{% endif %}</td><td class="cell-date"><time datetime="{{ item.due }}T12:00" data-local="day">{{ item.due }}</time></td></tr>{% endfor %}</tbody>
   </table></div>
   {{ more(report.due) }}
-  {% else %}<p class="muted">{{ _("No page to review.") }}</p>{% endif %}
+  {% elif not changed and not reported %}<p class="muted">{{ _("No page to review.") }}</p>{% endif %}
+  {% if changed %}
+  <div class="table-scroll"><table class="health-table"><tbody>
+    {% for item in changed[:shown] %}<tr><td>{{ page_link(item.path) }}</td><td>{{ owner_label(item.state.owner) or "—" }}</td><td>{{ _("Modified since verification") if item.state.state == "modified" else _("Reviewed version unknown") }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {{ more(changed) }}
+  {% endif %}
   {% if report.unowned %}
   <h4 class="section-gap-small">{{ _("Verified, without an owner") }} <span class="badge badge-quiet">{{ report.unowned|length }}</span></h4>
   <p class="muted">{{ _("Nobody answers for them: choose an owner in the page's ⋮ menu.") }}</p>

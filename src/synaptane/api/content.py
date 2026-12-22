@@ -9,6 +9,7 @@ import base64
 from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import quote
+from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -45,7 +46,7 @@ class FileEntry(BaseModel):
 
 
 class FreshnessOut(BaseModel):
-    state: str = Field(description="verified, stale (due for review) or never")
+    state: str = Field(description="verified, stale, modified, unknown (legacy reference) or never")
     verified: bool = Field(description="Verified and not yet due for review")
     stale: bool = Field(description="Stale: the verification due date has passed")
     verified_at: str | None = Field(description="Date of the last verification")
@@ -76,6 +77,11 @@ class FileOut(BaseModel):
 
 
 class VerifyIn(BaseModel):
+    base_sha: str | None = Field(
+        default=None,
+        description="sha of the file read: 409 if it changed since. Omitted (1.x clients), the "
+        "current version is verified and its reports are closed; 2.0 will require it",
+    )
     owner: str | None = Field(
         default=None,
         description="Owner; absent: unchanged (the caller, if there is none)",
@@ -247,7 +253,7 @@ def read(
         text = ws.extracted_text(found.id, f"{CONTENT_DIR}/{file.path}")
     state = None
     if file.kind == "markdown" and file.text is not None:
-        state = freshness.of_text(file.text, found.review_every or "", freshness.today_for(found))
+        state = freshness.file_state(ws, found, file.path, file.text)
     return FileOut(
         pdf_coverage=coverage,
         path=file.path,
@@ -266,12 +272,14 @@ def verify(
     path: str,
     body: VerifyIn,
     request: Request,
+    response: Response,
     session: DbSession,
     actor: CurrentActor,
 ) -> VerifyOut:
     """Mark a Markdown page as verified today (contributor): a commit that only changes its
     front matter (`verified`, and `owner` if empty: the caller). This commit is not a change
-    for the tidy-up to review."""
+    for the tidy-up to review. Without `base_sha`, the answer carries an `X-Deprecated`
+    header."""
     found = find_space(session, actor, org, space)
     result = freshness.verify_page(
         session,
@@ -283,8 +291,12 @@ def verify(
         owner=body.owner,
         review_every=body.review_every,
         verify=body.verify,
+        base_sha=body.base_sha,
+        allow_unread=True,
         source="api",
     )
+    if result.warning:
+        response.headers["X-Deprecated"] = result.warning
     out = _freshness(result.freshness)
     assert out is not None
     return VerifyOut(commit=result.commit, path=result.path, freshness=out)
@@ -428,6 +440,7 @@ class ReportIn(BaseModel):
 
 
 class ReportOut(BaseModel):
+    id: UUID
     reason: str
     by: str
     at: str
@@ -440,7 +453,7 @@ def page_reports(
     """Open reports that a page is outdated."""
     found = find_space(session, actor, org, space)
     return [
-        ReportOut(reason=r.reason, by=r.by, at=r.at.isoformat())
+        ReportOut(id=r.id, reason=r.reason, by=r.by, at=r.at.isoformat())
         for r in reports.open_reports(session, actor, found, path)
     ]
 
@@ -465,12 +478,20 @@ def report_page(
     SPACE + "/reports/{path:path}", status_code=status.HTTP_204_NO_CONTENT, tags=["content"]
 )
 def close_reports(
-    org: str, space: str, path: str, session: DbSession, actor: CurrentActor, all: bool = False
+    org: str,
+    space: str,
+    path: str,
+    session: DbSession,
+    actor: CurrentActor,
+    all: bool = False,
+    report_id: UUID | None = None,
 ) -> Response:
-    """Withdraws one's own report, or with `all=true` dismisses them all (contributor)."""
+    """Withdraw own report. Contributors can close one by report_id or explicitly all."""
+    if all and report_id:
+        raise invalid("Choose one report or all reports.")
     found = find_space(session, actor, org, space)
-    resolution = reports.DISMISSED if all else reports.WITHDRAWN
-    reports.resolve(session, actor, found, path, resolution)
+    resolution = reports.DISMISSED if all or report_id else reports.WITHDRAWN
+    reports.resolve(session, actor, found, path, resolution, report_id=report_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

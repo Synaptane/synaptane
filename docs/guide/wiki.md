@@ -291,6 +291,8 @@ path written comes from the layout made by Synaptane, never from the archive.
 
 ## Verify a page
 
+See [Review a version and resolve reports](review.md) for client changes and routing.
+
 To know, when reading a page, whether you can trust it: who answers for it, when it was
 verified, whether it is due for review. Everything is in the page's front matter, so in Git:
 
@@ -298,57 +300,33 @@ verified, whether it is due for review. Everything is in the page's front matter
 ---
 owner: ada            # an account username, or a free-form name
 verified: 2026-10-03  # date of the last verification
+verified_sha256: …    # digest written by Synaptane
 review_every: 6m      # 90d, 12w, 6m, 1y; absent: the space's interval; never: never
 ---
 # Failover procedure
 ```
 
-- **State** of a Markdown page: **verified** (a date, and the due date not yet passed), **to
-  review** (due date passed) or **never verified**. Without an interval, neither its own nor
-  the space's, a verified page stays verified. Other files have no state.
-- **On the page**: a discreet badge in the top bar, "Verified on Oct 3 · Ada" in green, or
-  "To review since …" in amber; nothing for a page never verified. The details (owner, due
-  date, interval, "modified since it was verified") are at the top of the ⋮ menu, and on hover
-  over the badge. On mobile, the badge shrinks to its icon.
-- **Mark as verified** (contributors, ⋮ menu): reread the page, then the button writes today's
-  date in `verified`; a page without an owner becomes yours. The same form chooses the owner
-  (an account of the space, or a free-form name) and the interval; **Save** changes them
-  without dating. It is a commit in your name (`Page verified: <path>`, or
-  `Page tracking updated: <path>` when only the owner or the interval changes) that only
-  touches the lines of these three fields: the rest of the text is kept byte for byte,
-  and the block is created at the top if it does not exist. Such a commit does not count as a
-  change for "modified since it was verified"; neither do those written in French by earlier
-  versions (subjects starting with `Page vérifiée` or `Suivi de la page mis à jour`), still
-  recognized.
-- **Tidy-up**: a commit that only changes these three fields is not a change to review (the
-  content is compared, not the author or the message: the same thing pushed from Git is
-  recognized too). A page changed and then verified still has to be reviewed.
-- **AI agents**: the tidy-up agent and assistants (MCP) can neither erase nor change these
-  fields by rewriting a page: they are restored. A page changed by the agent stays verified;
-  the page says "modified since it was verified" (compared by day), and it is up to its owner
-  to reread it.
-- **Lists and search**: a green (verified) or amber (to review) mark follows the page name in
-  folders and in results. Search ranks verified, up-to-date pages a little higher (+10%), pages
-  due for review a little lower (−7%): the factor is multiplicative, relevance remains the
-  first criterion.
-- **Space interval**: *Settings → General*, **Verified pages: review** (1, 3 or 6 months, 1 or
-  2 years, or never). A page that carries `review_every` keeps its own.
-- **Report as outdated** (anyone who reads the page, ⋮ menu): say what no longer holds. The
-  page then shows a banner to everyone with the reports (who, when, why), search marks it
-  "reported as outdated", the space's **Health** tab lists it, and assistants see it. A report
-  stays open until someone **verifies** the page (reread and found right), a contributor
-  **dismisses** it (the page still holds), or its author withdraws it. A moved page keeps its
-  reports.
-- **A page that still holds waits longer**: verified again with no change since its previous
-  verification, its interval doubles (6 months, then 1 year, then 2 years at most), and
-  `reconfirmed: N` in its front matter counts these verifications in a row. A change to the
-  page, by anyone, or an interval chosen by hand starts again from its interval. "No change"
-  compares the text with the one the page had when it was last verified, not commit messages.
-- **Reminders**: the home page lists, under **Waiting**, the pages due for review that you own
-  (recognized by your username or your email address). A grouped email goes out at most once
-  a week, on a working day, to each owner of overdue pages (verified address; uncheck
-  **Receive emails from the routines of my spaces** in *My account* to stop receiving it).
-  The **Consistency check** routine receives the list of pages to review.
+- **Mark as verified** in the ⋮ menu records the date and a fingerprint of the reviewed
+  content. A page without an owner becomes yours. **Save** only updates owner and cadence.
+  A concurrent edit stops verification and shows the differences for review.
+- A green badge identifies the reviewed version before its deadline. Content changes,
+  including same-day edits by people and agents, preserve the historical date and display
+  **Modified since verification** with a link to the differences. Search adds 10% for a
+  current verified version and deducts 7% for an overdue page.
+- Tracking excludes `owner`, `verified`, `review_every`, `reconfirmed` and `verified_sha256`
+  from the SHA-256 digest of UTF-8 content with LF line endings. On legacy pages, Synaptane
+  examines up to 50 Git changes for a date change with unchanged content. Without evidence,
+  **Reviewed version unknown** calls for a full review. The next verification records a digest.
+- A new review on a later day with unchanged content doubles the interval up to two years.
+  Set the space default under *Settings → General*.
+- Any reader may **Report as outdated** in the ⋮ menu or withdraw their report. Contributors
+  can close each report separately or explicitly dismiss all. Verification leaves reports
+  open. **Health** displays the median hours to resolution, excluding withdrawals.
+- Reports appear first on the home page and in weekly reminders, including before the review
+  date. The weekly email lists only overdue or reported pages, never one that only changed.
+  If the owner is missing, inactive or cannot read the space, active members of explicit
+  contributor groups receive the reports. Organization administrators cover unassigned spaces.
+  Email still requires a verified address and routine notifications enabled.
 
 The purpose of the space can say which pages must be verified, and by whom (most templates
 suggest it in their "What matters most" section, "Ce qui compte le plus" in French).
@@ -361,8 +339,8 @@ latest commit:
 - **orphan pages**: no other page leads to them (folder `README.md` and `index.md` files do not
   count);
 - **empty** or **untitled** pages (neither a `# Title` nor a `title:` in the front matter);
-- **pages to review**: verified, but the verification due date has passed (owner and date),
-  and among verified pages, those **without an owner**;
+- **pages to review**: overdue, changed or of unknown reviewed version (except pages with
+  `review_every: never`), and among verified pages, those **without an owner**;
 - **old pages**: not changed for 3, 6, 12 or 24 months, according to Git;
 - **tables that disagree**: two pages each have a table about the same things (same first
   column, at least two rows in common, a column of the same name) and give a different value

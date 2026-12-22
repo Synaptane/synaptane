@@ -23,22 +23,24 @@
     en: {
       heading: "Pages to review", one: "1 page", count: "{n} pages", more: "the first {shown} of {n}",
       empty: "No page to review: none is due, none is reported as outdated.",
+      modified: "Modified since verification", unknown: "Reviewed version unknown",
       stale: "Due since {date}", never: "Never verified", verified: "Verified on {date}",
       owner: "Owner: {name}", reported: "Reported outdated ×{n}", by: "{date}, {name}: ",
-      formerMember: "a former member",
-      holds: "Still right", update: "Needs an update", open: "Open",
-      verifiedNow: "Verified", asked: "Asked the assistant",
+      formerMember: "a former member", inspect: "Review this report",
+      holds: "Verify text", update: "Needs an update", open: "Open",
+      verifiedNow: "Verified", stillOpen: "Verified · reports remain open", asked: "Asked the assistant",
       updateMessage: "The page {title} ({url}) in {space} needs an update. Read it, check what no longer holds{reasons}, and propose the changes before writing anything.",
       reasonsIntro: " (readers say: {reasons})", failed: "Could not do it: {error}"
     },
     fr: {
       heading: "Pages à revoir", one: "1 page", count: "{n} pages", more: "les {shown} premières sur {n}",
       empty: "Aucune page à revoir : aucune n'est échue, aucune n'est signalée obsolète.",
+      modified: "Modifiée depuis la vérification", unknown: "Version vérifiée inconnue",
       stale: "À revoir depuis le {date}", never: "Jamais vérifiée", verified: "Vérifiée le {date}",
       owner: "Propriétaire : {name}", reported: "Signalée obsolète ×{n}", by: "{date}, {name} : ",
-      formerMember: "un ancien membre",
-      holds: "Toujours juste", update: "À mettre à jour", open: "Ouvrir",
-      verifiedNow: "Vérifiée", asked: "Demandé à l'assistant",
+      formerMember: "un ancien membre", inspect: "Traiter ce signalement",
+      holds: "Vérifier le texte", update: "À mettre à jour", open: "Ouvrir",
+      verifiedNow: "Vérifiée", stillOpen: "Vérifiée · signalements ouverts", asked: "Demandé à l'assistant",
       updateMessage: "La page {title} ({url}) de {space} doit être mise à jour. Lis-la, vérifie ce qui n'est plus juste{reasons}, et propose les modifications avant d'écrire quoi que ce soit.",
       reasonsIntro: " (des lecteurs disent : {reasons})", failed: "Impossible : {error}"
     }
@@ -66,9 +68,10 @@
     var line = element("div", "muted");
     var reports = page.reports || [];
     if (reports.length) line.appendChild(element("span", "badge warn strong", t("reported", { n: reports.length })));
-    var state = page.stale ? t("stale", { date: App.day(page.due) })
+    var unconfirmed = ["modified", "unknown"].indexOf(page.verification_state) !== -1;
+    var state = unconfirmed ? t(page.verification_state) : page.stale ? t("stale", { date: App.day(page.due) })
       : page.verified ? t("verified", { date: App.day(page.verified) }) : t("never");
-    line.appendChild(element("span", page.stale ? "badge warn" : "badge", state));
+    line.appendChild(element("span", (unconfirmed || page.stale) ? "badge warn" : "badge", state));
     if (page.owner) line.appendChild(element("span", null, t("owner", { name: page.owner })));
     item.appendChild(line);
     if (reports.length) {
@@ -77,6 +80,13 @@
         var entry = element("li");
         entry.appendChild(element("span", "muted", t("by", { date: App.day(report.at), name: report.by || t("formerMember") })));
         entry.appendChild(element("span", null, report.reason));
+        if (page.can_verify && report.id) {
+          var inspect = App.button(t("inspect"), false, function () {
+            App.open(page.url + "#report-" + report.id);
+          });
+          inspect.className = "link";
+          entry.appendChild(inspect);
+        }
         reasons.appendChild(entry);
       });
       item.appendChild(reasons);
@@ -87,10 +97,10 @@
     if (page.can_verify) {
       var holds = App.button(t("holds"), true, function () {
         holds.disabled = true;
-        App.callTool("verify_page", { space: page.space, path: page.path })
+        App.callTool("verify_page", { space: page.space, path: page.path, base_sha: page.sha })
           .then(function () {
-            item.classList.add("done");
-            holds.textContent = t("verifiedNow");
+            if (!reports.length) item.classList.add("done");
+            holds.textContent = t(reports.length ? "stillOpen" : "verifiedNow");
             App.tellModel("The user confirmed and verified " + page.space + "/" + page.path + ".");
           })
           .catch(function (e) { holds.disabled = false; App.showError(error, e); });

@@ -208,6 +208,10 @@ class Worker:
                 repo = self.ctx.local_repository(space)
             except SynaptaneError:
                 return  # not synced yet: the sync will restart the indexing
+        try:  # before the extraction, which can be long
+            freshness.warm_references(self.ctx, job.space_id, repo)
+        except Exception:  # noqa: BLE001 — computed ahead only: the indexing goes on without it
+            log.warning("Reviewed versions of %s not computed", job.space_id, exc_info=True)
         extracted, removed = update_index(self.ctx, job.space_id, repo)
         if extracted or removed:
             log.info("Index %s: %d extracted, %d removed.", job.space_id, extracted, removed)

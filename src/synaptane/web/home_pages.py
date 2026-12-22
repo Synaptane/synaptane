@@ -6,7 +6,7 @@ conflicts, stale pages one owns, then the most recently modified pages. The pale
 """
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -38,16 +38,6 @@ class Waiting:
     counts: dict[str, int] | None = None
     status: str = ""  # sync: error or conflict
     when: datetime | None = None
-
-
-@dataclass(frozen=True)
-class Review:
-    """A stale page owned by the signed-in person."""
-
-    space: Space
-    path: str  # relative to content/
-    url: str
-    due: date
 
 
 @dataclass(frozen=True)
@@ -102,17 +92,9 @@ def _waiting(page: Page, visible: list[Space]) -> list[Waiting]:
     return problems + inboxes
 
 
-def _reviews(page: Page, actor: Actor, visible: list[Space]) -> list[Review]:
-    """Stale pages (verification overdue) one owns, the oldest due date first. The owner is
-    recognized by username or email address."""
-    names = (actor.user.username, actor.user.email or "")
-    found = [
-        Review(space, path, f"/o/{space.address}/p/{url_path(path)}", state.due)
-        for space in visible
-        for path, state in freshness.space_states(page.workspace, space).items()
-        if state.stale and state.due and freshness.owned_by(state.owner, names)
-    ]
-    return sorted(found, key=lambda r: (r.due, r.space.name, r.path))
+def _reviews(page: Page, actor: Actor, visible: list[Space]) -> list[freshness.Review]:
+    queue = freshness.review_queue(page.db, page.workspace, visible)
+    return [row for _, row in freshness.assigned_reviews(page.db, queue, mine=actor.user)]
 
 
 def _recent(page: Page, actor: Actor, visible: list[Space]) -> list[Recent]:

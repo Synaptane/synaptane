@@ -45,9 +45,12 @@
       {% for entry in reviews %}
       {% set name = entry.path.rsplit('/', 1)[-1] %}
       <li class="home-item home-item-review">
-        <a href="{{ entry.url }}">
+        <a href="/o/{{ entry.space.address }}/p/{{ entry.path|pathurl }}">
           <span class="home-item-title"><span class="verify-mark verify-stale">{{ icon('clock', 14) }}</span><span>{{ _("To review: {name}", name=name) }}</span></span>
-          <span class="home-item-meta">{{ entry.space.name }}{% if '/' in entry.path %} · {{ entry.path.rsplit('/', 1)[0] }}{% endif %} · {{ _("you own it, due on") }} <time datetime="{{ entry.due.isoformat() }}T12:00" data-local="day">{{ entry.due.isoformat() }}</time></span>
+          <span class="home-item-meta">{{ entry.space.name }}{% if '/' in entry.path %} · {{ entry.path.rsplit('/', 1)[0] }}{% endif %}
+          {% if entry.reported %} · <strong>{{ _(pl(entry.reported, "{n} open report", "{n} open reports"), n=entry.reported) }}</strong>{% endif %}
+          {% if entry.state.state == 'modified' %} · {{ _("modified since it was verified") }}{% elif entry.state.state == 'unknown' %} · {{ _("Reviewed version unknown") }}{% endif %}
+          {% if entry.state.stale %} · {{ _("To review since") }} <time datetime="{{ entry.state.due.isoformat() }}T12:00" data-local="day">{{ entry.state.due.isoformat() }}</time>{% endif %}</span>
         </a>
       </li>
       {% endfor %}
