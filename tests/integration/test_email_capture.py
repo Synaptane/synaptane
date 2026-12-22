@@ -472,7 +472,13 @@ def test_forged_authentication_results_are_refused(
 ) -> None:
     server.deliver(FORGERIES[name])
     assert poll(database, ctx).refused == 1
-    assert reasons(db) == ["not_authenticated"] and notes(wiki, ctx) == []
+    # Some Python email parsers correctly treat the encoded word as a display name.
+    # In that case the authenticated domain belongs to Eve, who has no account.
+    if name == "encoded_word" and db.scalar(select(EmailCapture.sender_domain)) == "evil.test":
+        assert reasons(db) == ["unknown_sender"]
+    else:
+        assert reasons(db) == ["not_authenticated"]
+    assert notes(wiki, ctx) == []
     assert smtp.messages == []
 
 
