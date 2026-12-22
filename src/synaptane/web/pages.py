@@ -131,6 +131,7 @@ OPERATION_LABELS = {
     "supprimé": "Page deleted",
     "déplacé": "Page moved",
     "pièce jointe rangée": "Attachment filed",
+    "pièce jointe écartée": "Attachment not kept",
     "rangé": "Item tidied",
     "laissé": "Item left in the inbox",
     "réduit": "Page heavily shortened",

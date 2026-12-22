@@ -478,10 +478,61 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
             return json.dumps(payload, ensure_ascii=False)
 
     def fetch_note(identifier: str) -> str:
+        from urllib.parse import quote
+
+        from synaptane.core.errors import ErrorCode
+        from synaptane.services import tidy_undo
+
         where, name = note_id(identifier)
         with kit.call() as c:
             found = kit.space_of(c, where)
-            note = deposits.read_item(c.actor, c.ws, found, name)
+            base = kit.space_url(found)
+            url = f"{base}/inbox/{quote(name)}"
+            try:
+                note = deposits.read_item(c.actor, c.ws, found, name)
+            except SynaptaneError as error:
+                if error.code is not ErrorCode.NOT_FOUND:
+                    raise
+                receipt = tidy_undo.receipt(c.session, c.actor, c.ws, found, name, pending=False)
+                if receipt is None:
+                    raise
+                pages = [] if receipt.note.ambiguous else list(receipt.note.pages)
+                text = (
+                    "Older notes share this title. Check the run before choosing a destination."
+                    if receipt.note.ambiguous
+                    else "Filed by the tidy-up."
+                )
+                return json.dumps(
+                    {
+                        "id": f"inbox:{found.address}/{name}",
+                        "title": receipt.note.title,
+                        "text": text + " " + quoted("inbox_item", "\n".join(pages), name),
+                        "url": url,
+                        "metadata": {
+                            "space": found.address,
+                            "status": receipt.status,
+                            "run": str(receipt.run),
+                            "commit": receipt.commit,
+                            "pages": pages,
+                            "destinations": [
+                                {
+                                    "path": p,
+                                    "url": f"{base}/p/{quote(p)}",
+                                    "undone": p in receipt.undone,
+                                }
+                                for p in pages
+                            ],
+                            "attachments": receipt.note.attachments,
+                            **(
+                                {"discarded": receipt.note.discarded}
+                                if receipt.note.discarded
+                                else {}
+                            ),
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+            previous = tidy_undo.receipt(c.session, c.actor, c.ws, found, name, pending=True)
             truncated = len(note.body) > FETCH_LIMIT
             text = note.body[:FETCH_LIMIT]
             if truncated:
@@ -492,10 +543,12 @@ def register(server: MCPServer, kit: Kit) -> None:  # noqa: C901 — one tool pe
                     "id": f"inbox:{found.address}/{note.name}",
                     "title": note.title,
                     "text": quoted("inbox_item", text, source),
-                    "url": f"{kit.settings.public_url}/o/{found.address}/inbox/{note.name}",
+                    "url": url,
                     "metadata": {
                         "space": found.address,
-                        "status": "pending (not yet filed)",
+                        "status": "returned" if previous else "pending (not yet filed)",
+                        "base_sha": note.base_sha,
+                        **({"previous_commit": previous.commit} if previous else {}),
                         "deposited_by": without_email(note.deposited_by),
                         "deposited_at": note.deposited_at,
                         "attachments": note.attachments,

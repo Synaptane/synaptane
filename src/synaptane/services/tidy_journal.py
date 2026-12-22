@@ -382,6 +382,10 @@ def operation(entry: dict[str, object]) -> Operation:
     no_page = False
     if isinstance(listed := entry.get("pages"), list):
         pages = tuple(str(p) for p in listed)
+        if pages:
+            detail = detail.removesuffix(" → " + ", ".join(pages))
+        if isinstance(files := entry.get("attachments"), dict):
+            pages = tuple(dict.fromkeys((*pages, *map(str, files.values()))))
     elif op == Op.FILED and " → " in detail:
         detail, _, written = detail.rpartition(" → ")
         pages = tuple(p.strip() for p in written.split(", ") if p.strip())

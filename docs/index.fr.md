@@ -14,6 +14,8 @@ assistant IA via MCP, et rangés chaque nuit par un agent IA. Commencez par les
 - [Lire, écrire et chercher dans le wiki](guide/wiki.fr.md) : lecture, édition, vérification
   des pages, santé du wiki, recherche.
 
+- [Suivre et corriger une note et ses pièces jointes](guide/inbox-changes.fr.md)
+
 ## Administration
 
 - [Installer et exploiter Synaptane](admin/installation.fr.md) : Docker Compose ou depuis

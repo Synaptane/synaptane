@@ -69,6 +69,7 @@ from synaptane.services.deposits import list_items
 from synaptane.services.inbox import (
     AGENT_NAME,
     CONTENT_DIR,
+    FILED_ATTACHMENTS,
     InboxItem,
     attachments_dir,
     front_matter,
@@ -189,8 +190,8 @@ def big_changes(overlay: Overlay, operations: list[dict[str, object]]) -> list[s
     return lines
 
 
-def _left_item(data: bytes, reason: str) -> bytes:
-    """Rewrites the header of a left item: status and reason."""
+def _left_item(data: bytes, reason: str, filed: dict[str, str] | None = None) -> bytes:
+    """Rewrites the header of a left item: status, reason and attachments already filed."""
     from synaptane.services.inbox import parse_front_matter
 
     fields, body = parse_front_matter(data.decode("utf-8", "replace"))
@@ -198,7 +199,16 @@ def _left_item(data: bytes, reason: str) -> bytes:
     fields["reason"] = reason
     fields["left_at"] = datetime.now(UTC).isoformat(timespec="seconds")
     fields.pop(ATTEMPTS, None)
+    _keep_filed(fields, filed)
     return (front_matter(fields) + "\n" + body).encode()
+
+
+def _keep_filed(fields: dict[str, object], filed: dict[str, str] | None) -> None:
+    """The next run knows where these attachments went, even if the files change meanwhile."""
+    if filed:
+        fields[FILED_ATTACHMENTS] = filed
+    else:
+        fields.pop(FILED_ATTACHMENTS, None)
 
 
 ATTEMPTS = "tidy_attempts"  # note header: runs interrupted before processing it
@@ -211,12 +221,13 @@ def _attempts(data: bytes) -> int:
     return value if isinstance(value, int) else 0
 
 
-def _untreated_item(data: bytes, attempts: int) -> bytes:
+def _untreated_item(data: bytes, attempts: int, filed: dict[str, str] | None = None) -> bytes:
     """Note presented to an interrupted run: still new, with the counter."""
     from synaptane.services.inbox import parse_front_matter
 
     fields, body = parse_front_matter(data.decode("utf-8", "replace"))
     fields[ATTEMPTS] = attempts
+    _keep_filed(fields, filed)
     return (front_matter(fields) + "\n" + body).encode()
 
 
@@ -416,11 +427,12 @@ def tidy_space(
     )
     custom = vocation.read_rules(repo, base)
     purpose = vocation.read(repo, base)  # at the starting commit, like the rules
+    tools.language = vocation.space_language(repo, base, purpose)
     system = INSTRUCTIONS.format(
         name=space.name,
         address=space.address,
         description=space.description or "",
-        language=vocation.language_note(vocation.space_language(repo, base, purpose)),
+        language=vocation.language_note(tools.language),
         vocation=VOCATION.format(text=vocation.for_prompt(purpose)) if purpose else "",
         custom=(CUSTOM.format(text=custom.decode("utf-8", "replace")) if custom else "")
         + team_checks.for_prompt(team_checks.load(repo, base)),
@@ -434,6 +446,7 @@ def tidy_space(
         conversation = factory(config, system, first, TOOLS)
         _drive_api(conversation, tools, state, usage, limit)
     tools.record_problems()  # end-of-run check: what remains goes to the log, without blocking
+    tools.keep_incomplete(base)
     maintenance.scrub_run(overlay, state)  # the masked rules: never copied out, any run
     failure = state.failure
     if failure is not None and not tools.calls:
@@ -490,7 +503,10 @@ def tidy_space(
             overlay.changes = dict(merged.files)
             touched_notes = tidy_commit.changed(repo, base, head, closing.note_paths(state))
             demoted = _demote(state, untreated, merged.conflicts)
-            if demoted or touched_notes:
+            incomplete = tools.keep_incomplete(head)
+            if incomplete:
+                maintenance.scrub_run(overlay, state)
+            if demoted or touched_notes or incomplete or state.filed_attachments:
                 closing = _close(repo, base, state, untreated, tried, touched_notes)
         outcome = _outcome(state, usage, closing, interruption, _conflict_ops(merged), overlay)
         # A write left in conflict may have been a fix: the problems still there come again.
@@ -607,6 +623,7 @@ def _close(
             )
             continue
         change = state.changes.get(name)
+        filed = state.filed_attachments.get(name, {})
         if name in state.done:
             summary = state.done[name]
             closing.done += 1
@@ -618,14 +635,28 @@ def _close(
                 closing.notes[path] = None
             closing.filed.append((item, summary))
             pages = state.integrated.get(name) or []
-            if notice := tidy_notices.of(item, "done", summary, pages):
+            discarded = state.discarded.get(name, {})
+            destinations = list(dict.fromkeys([*pages, *filed.values()]))
+            if notice := tidy_notices.of(item, "done", summary, destinations):
                 closing.notices.append(notice)
             # No silent closing: the log says where the item was integrated, or that no page
             # was given (duplicate, already there… or information lost).
             where = f" → {', '.join(pages)}" if pages else NO_PAGE
             closing.operations.append(
-                {"op": Op.FILED, "path": item.title, "detail": summary + where}
+                {
+                    "op": Op.FILED,
+                    "path": item.title,
+                    "detail": summary + where,
+                    "note_id": item.name,
+                    "pages": pages,
+                    "attachments": filed,
+                    **({"discarded": discarded} if discarded else {}),
+                }
             )
+            closing.operations += [
+                {"op": Op.DISCARDED, "path": file, "detail": reason}
+                for file, reason in discarded.items()
+            ]
         elif name in state.left:
             reason = state.left[name]
             closing.left += 1
@@ -633,7 +664,9 @@ def _close(
             if change is not None:
                 closing.decisions[change.path] = ("left", reason, change)
             else:
-                closing.notes[item.path] = _left_item(repo.blob(item.path, base) or b"", reason)
+                closing.notes[item.path] = _left_item(
+                    repo.blob(item.path, base) or b"", reason, filed
+                )
                 if notice := tidy_notices.of(item, "left", reason):
                     closing.notices.append(notice)
         elif name in untreated:
@@ -648,7 +681,7 @@ def _close(
                 if change is not None:
                     closing.decisions[change.path] = ("left", reason, change)
                 else:
-                    closing.notes[item.path] = _left_item(data, reason)
+                    closing.notes[item.path] = _left_item(data, reason, filed)
                 continue
             closing.untreated += 1
             closing.operations.append(
@@ -657,7 +690,7 @@ def _close(
             if change is not None:
                 closing.decisions[change.path] = ("pending", why, change)
             else:
-                closing.notes[item.path] = _untreated_item(data, count)
+                closing.notes[item.path] = _untreated_item(data, count, filed)
     return closing
 
 

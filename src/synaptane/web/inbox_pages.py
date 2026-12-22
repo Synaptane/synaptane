@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, Response
 from markupsafe import Markup
 
 from synaptane.core.access import Action, SpaceRole, require
-from synaptane.core.errors import SynaptaneError, invalid, not_found
+from synaptane.core.errors import ErrorCode, SynaptaneError, invalid, not_found
 from synaptane.core.markdown import WikiIndex
 from synaptane.services import (
     Actor,
@@ -22,6 +22,7 @@ from synaptane.services import (
     email_capture,
     spaces,
     tidy_journal,
+    tidy_undo,
 )
 from synaptane.services.inbox import InboxItem
 from synaptane.storage.models import Space
@@ -143,8 +144,35 @@ def inbox_item(
 ) -> Response:
     actor = page.user_actor()
     space = find_space(page, actor, org_slug, space_slug)
-    item = deposits.describe_item(page.db, actor, page.workspace, space, name)
+    try:
+        item = deposits.describe_item(page.db, actor, page.workspace, space, name)
+    except SynaptaneError as error:
+        if error.code is not ErrorCode.NOT_FOUND:
+            raise
+        return _receipt_page(page, actor, space, name)
     return _item_page(page, actor, space, item, _rendered(page, actor, space, item), editing=edit)
+
+
+def _receipt_page(
+    page: Page, actor: Actor, space: Space, name: str, form: dict[str, str] | None = None
+) -> Response:
+    receipt = tidy_undo.receipt(page.db, actor, page.workspace, space, name, pending=False)
+    if not receipt and not form:
+        raise not_found("Item not found in the inbox.")
+    if form and receipt and not receipt.note.ambiguous:
+        if receipt.note.pages and not form.get("hint"):
+            form["hint"] = receipt.note.pages[0][:500]
+        if not form.get("origin"):
+            form["origin"] = _item_url(space, name)
+    return page.render(
+        "inbox-receipt.html",
+        status_code=409 if form else 200,
+        org=space.organization,
+        space=space,
+        receipt=receipt,
+        form=form,
+        contribute=page.can_contribute(actor, space),
+    )
 
 
 def _note_html(base: str, body: str, paths: list[str] | None) -> Markup:
@@ -204,6 +232,7 @@ def _item_page(
     form: dict[str, str] | None = None,
     error: SynaptaneError | None = None,
     editing: bool = False,
+    proposal: dict[str, str] | None = None,
 ) -> Response:
     contribute = page.can_contribute(actor, space)
     targets = []
@@ -213,13 +242,19 @@ def _item_page(
             for s in spaces.list_all_visible_spaces(page.db, actor)
             if s.id != space.id and spaces.role_in(actor, s) is SpaceRole.CONTRIBUTOR
         ]
+    conflict = error is not None and error.code is ErrorCode.CONFLICT
     return page.render(
         "inbox.html",
-        status_code=400 if error else 200,
+        status_code=409 if conflict else 400 if error else 200,
         org=space.organization,
         space=space,
         items=None,
         item=item,
+        conflict=conflict,
+        proposal=proposal,
+        previous=tidy_undo.receipt(page.db, actor, page.workspace, space, item.name, pending=True)
+        if item.type == "note"
+        else None,
         body=body,
         contribute=contribute,
         targets=targets,
@@ -242,6 +277,7 @@ def inbox_item_edit(
     name: str,
     csrf: Csrf,
     title: Annotated[str, Form()],
+    base_sha: Annotated[str, Form()] = "",
     body: Annotated[str, Form()] = "",
     hint: Annotated[str, Form()] = "",
     origin: Annotated[str, Form()] = "",
@@ -257,6 +293,7 @@ def inbox_item_edit(
             page.workspace,
             space,
             name,
+            base_sha=base_sha,
             title=title,
             body=body.replace("\r\n", "\n"),
             hint=hint,
@@ -265,10 +302,28 @@ def inbox_item_edit(
         )
     except SynaptaneError as error:
         page.db.rollback()
-        item = deposits.describe_item(page.db, actor, page.workspace, space, name)
         form = {"title": title, "body": body, "hint": hint, "origin": origin}
+        try:
+            item = deposits.describe_item(page.db, actor, page.workspace, space, name)
+        except SynaptaneError as missing:
+            if missing.code is not ErrorCode.NOT_FOUND:
+                raise
+            return _receipt_page(page, actor, space, name, form)
+        # A validation error must not silently rebase a stale draft.
+        if base_sha and item.base_sha != base_sha and error.code is not ErrorCode.CONFLICT:
+            form["base_sha"] = base_sha
+        proposal = None
+        if error.code is ErrorCode.CONFLICT:
+            proposal = deposits.propose_merge(actor, page.workspace, space, item, base_sha, form)
         return _item_page(
-            page, actor, space, item, _rendered(page, actor, space, item), form=form, error=error
+            page,
+            actor,
+            space,
+            item,
+            _rendered(page, actor, space, item),
+            form=form,
+            error=error,
+            proposal=proposal,
         )
     return redirect(_item_url(space, name), page, "Note updated.")
 

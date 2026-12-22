@@ -433,23 +433,24 @@ def build_mcp(settings: Settings, database: Database, ws: Workspace) -> MCPServe
                 raise
             raise ToolError(
                 f'Note "{name}" not found in the inbox of {found.address}: it may already '
-                "have been filed (look for it with search), or the id is incomplete "
+                "have been filed (use fetch with the same id to see its destinations, then "
+                "inbox_add for a follow-up), or the id is incomplete "
                 "(inbox_list gives them)."
             ) from None
 
     @server.tool(title="Fix an inbox note", annotations=CHANGES, structured_output=False)
     def inbox_update(
         id: NoteIdArg,  # noqa: A002 — same name as for fetch
-        title: Annotated[str | None, Field(description="New title; omitted: unchanged")] = None,
-        content: Annotated[
-            str | None, Field(description="New full text; omitted: unchanged")
-        ] = None,
+        base_sha: Annotated[str, Field(description="Given by fetch or inbox_list")] = "",
+        title: Annotated[str | None, Field(description="New title")] = None,
+        content: Annotated[str | None, Field(description="New full text")] = None,
         hint: Annotated[str | None, Field(description="New suggested location")] = None,
         source: Annotated[str | None, Field(description="New origin")] = None,
         confirm_not_secret: SecretArg = False,
     ) -> str:
         """Fixes a note not filed yet (contributor): only the fields passed change, and
-        `content` replaces the whole text. A note left aside becomes pending again."""
+        `content` replaces the whole text. Pass the base_sha you read. On a conflict, fetch
+        again and compare both edits. A note left aside becomes pending again."""
         if title is None and content is None and hint is None and source is None:
             raise ToolError("Nothing to fix: pass at least title, content, hint or source.")
         with call() as c:
@@ -466,8 +467,10 @@ def build_mcp(settings: Settings, database: Database, ws: Workspace) -> MCPServe
                 hint=note.hint if hint is None else hint,
                 origin=note.origin if source is None else source,
                 allow_secrets=confirm_not_secret,
+                base_sha=base_sha or note.base_sha,
             )
-            return f"Note fixed: inbox:{found.address}/{note.name}. It will be filed tonight."
+            done = f"Note fixed: inbox:{found.address}/{note.name}. It will be filed tonight."
+            return done if base_sha else f"{done}\nWarning: {deposits.UNREAD}"
 
     @server.tool(title="Remove an inbox note", annotations=CHANGES, structured_output=False)
     def inbox_delete(id: NoteIdArg) -> str:  # noqa: A002 — same name as for fetch

@@ -59,10 +59,17 @@ class InboxItem:
     attachments: list[str] = field(default_factory=list)
     body: str = ""
     item_name: str = ""  # changes computed from Git (no file)
+    base_sha: str = ""  # digest of the note as read, including front matter
+    # Attachments an earlier run already filed: name → path relative to content/.
+    filed: dict[str, str] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
         return self.item_name or PurePosixPath(self.path).name
+
+
+# Note header: the attachments filed by a run that could not close the note.
+FILED_ATTACHMENTS = "filed_attachments"
 
 
 def _yaml_value(value: object) -> str:

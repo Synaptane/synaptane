@@ -8,7 +8,9 @@ notes per hour, across all spaces and all interfaces (web, REST, MCP), counted i
 log (deposits and notes moved to another space).
 """
 
+import hashlib
 import secrets
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
@@ -17,12 +19,13 @@ from sqlalchemy.orm import Session
 
 from synaptane.core import names
 from synaptane.core.access import Action, require
-from synaptane.core.errors import Label, SynaptaneError, invalid, not_found, too_many
+from synaptane.core.errors import Label, SynaptaneError, conflict, invalid, not_found, too_many
 from synaptane.core.secret_scan import added_findings, refuse_secrets, scan_file, scan_text
 from synaptane.git.repo import GitError, Repository, safe_path
-from synaptane.services import Actor, audit, changes, jobs, verdicts, webhooks
+from synaptane.services import Actor, audit, changes, jobs, tidy_commit, verdicts, webhooks
 from synaptane.services.content import MAX_UPLOAD, writable
 from synaptane.services.inbox import (
+    FILED_ATTACHMENTS,
     INBOX_DIR,
     InboxItem,
     attachments_dir,
@@ -221,6 +224,8 @@ def _parse_item(path: str, data: bytes) -> InboxItem:
         origin=str(fields.get("origin", "")),
         attachments=_strings(fields.get("attachments")),
         body=body,
+        base_sha=hashlib.sha256(data).hexdigest(),
+        filed=_paths(fields.get(FILED_ATTACHMENTS)),
     )
 
 
@@ -248,6 +253,12 @@ def describe_item(
 
 def _strings(value: object) -> list[str]:
     return [str(v) for v in value] if isinstance(value, list) else []
+
+
+def _paths(value: object) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, str)}
 
 
 def read_item(actor: Actor, ws: Workspace, space: Space, name: str) -> InboxItem:
@@ -285,6 +296,61 @@ def editable_note(actor: Actor, ws: Workspace, space: Space, name: str) -> Inbox
     return item
 
 
+def propose_merge(
+    actor: Actor,
+    ws: Workspace,
+    space: Space,
+    current: InboxItem,
+    base_sha: str,
+    draft: dict[str, str],
+) -> dict[str, str] | None:
+    """Preview independent edits only. Saving the proposal still checks the current version."""
+    require(actor.access, Action.DEPOSIT_SPACE, org_id=space.org_id, space_id=space.id)
+    if current.type != "note" or not base_sha or base_sha == current.base_sha:
+        return None
+    repo = ws.local_repository(space)
+    try:
+        # A client-supplied digest is never used as a Git revision. Only look at
+        # recent versions of this note, stopping at a deletion or a rename.
+        for revision in repo.history(current.path, limit=20):
+            data = repo.blob(current.path, revision.sha)
+            if data is None:
+                return None
+            if hashlib.sha256(data).hexdigest() == base_sha:
+                base = _parse_item(current.path, data)
+                break
+        else:
+            return None
+        merged: dict[str, str] = {}
+        for key in ("title", "hint", "origin", "body"):
+            original = getattr(base, key).strip()
+            theirs = getattr(current, key).strip()
+            ours = draft[key].replace("\r\n", "\n").strip()
+            if ours == original:
+                merged[key] = theirs
+            elif theirs == original or ours == theirs:
+                merged[key] = ours
+            elif key == "body":
+                text = tidy_commit.merge_text(original.encode(), theirs.encode(), ours.encode())
+                if text is None:
+                    return None
+                merged[key] = text.decode()
+            else:
+                return None  # divergent title, hint or source
+        if len(merged["body"]) > MAX_BODY:
+            return None
+        return merged
+    except (GitError, OSError, subprocess.TimeoutExpired):
+        return None  # the comparison and original draft are always available
+
+
+# What a 1.x API client that omits `base_sha` is told. Reading first becomes mandatory in 2.0.
+UNREAD = (
+    "base_sha was omitted: an edit made since you read the note may have been overwritten. "
+    "Pass the base_sha read; 2.0 will require it."
+)
+
+
 def update_item(
     session: Session,
     database: Database,
@@ -298,6 +364,7 @@ def update_item(
     hint: str = "",
     origin: str = "",
     allow_secrets: bool = False,
+    base_sha: str = "",
 ) -> None:
     """Corrects a note. If the tidy run had left it, it becomes pending again."""
     item = editable_note(actor, ws, space, name)
@@ -305,23 +372,36 @@ def update_item(
     _check_hint(hint, origin)
     if len(body) > MAX_BODY or len(origin) > 2000:
         raise invalid("Text too long (200,000 characters maximum).")
-    repo = ws.local_repository(space)
-    fields, old_body = parse_front_matter((repo.blob(item.path) or b"").decode("utf-8", "replace"))
-    if not allow_secrets:
-        findings = added_findings(Label("text"), body.encode(), old_body.encode())
-        findings += scan_text(f"{title}\n{origin}\n{hint}", Label("title, origin or hint"))
-        refuse_secrets(findings)
-    fields["title"] = title
-    for key, value in (("hint", hint.strip()), ("origin", origin.strip())):
-        if value:
-            fields[key] = value
-        else:
-            fields.pop(key, None)
-    for key in ("status", "reason", "left_at", "tidy_attempts"):
-        fields.pop(key, None)
-    data = (front_matter(fields) + "\n" + body.strip() + "\n").encode()
     author = author_identity(actor.user, ws.committer)
     with writable(session, database, actor, ws, space, Action.DEPOSIT_SPACE) as locked:
+        current = locked.blob(item.path)
+        if current is None:
+            raise not_found("Item not found in the inbox.")
+        # A form opened before the revision existed may only correct a pristine deposit,
+        # never a note that has previously been edited, left or restored. The API always
+        # passes a revision: the one its client read, or the one it has just read itself.
+        if (
+            item.base_sha != hashlib.sha256(current).hexdigest()
+            or (base_sha and base_sha != item.base_sha)
+            or (not base_sha and len(locked.history(item.path, limit=2)) > 1)
+        ):
+            raise conflict(
+                "The note has changed. Compare the current note with your draft before saving."
+            )
+        fields, old_body = parse_front_matter(current.decode("utf-8", "replace"))
+        if not allow_secrets:
+            findings = added_findings(Label("text"), body.encode(), old_body.encode())
+            findings += scan_text(f"{title}\n{origin}\n{hint}", Label("title, origin or hint"))
+            refuse_secrets(findings)
+        fields["title"] = title
+        for key, value in (("hint", hint.strip()), ("origin", origin.strip())):
+            if value:
+                fields[key] = value
+            else:
+                fields.pop(key, None)
+        for key in ("status", "reason", "left_at", "tidy_attempts"):
+            fields.pop(key, None)
+        data = (front_matter(fields) + "\n" + body.strip() + "\n").encode()
         locked.commit_changes({item.path: data}, author, f"Inbox: edit “{title}”")
     jobs.enqueue(session, "sync", space.id)
     tidy_soon(session, space)  # a note left then completed is picked up without waiting
@@ -376,7 +456,7 @@ def move_item(
     repo = ws.local_repository(space)
     fields, body = parse_front_matter((repo.blob(item.path) or b"").decode("utf-8", "replace"))
     fields["moved_from"] = space.address
-    for key in ("status", "reason", "left_at", "tidy_attempts"):
+    for key in ("status", "reason", "left_at", "tidy_attempts", FILED_ATTACHMENTS):
         fields.pop(key, None)
     files: dict[str, bytes | None] = {item.path: (front_matter(fields) + "\n" + body).encode()}
     for attachment in item.attachments:

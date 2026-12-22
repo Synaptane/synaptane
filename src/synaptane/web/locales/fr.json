@@ -2611,5 +2611,22 @@
  "Bearer token (Authorization header)": "Jeton Bearer (en-tête Authorization)",
  "The secret of the external source {name} cannot be read (master key replaced?): enter it again in Settings → External sources.": "Le secret de la source extérieure {name} est illisible (clé maîtresse remplacée ?) : saisissez-le à nouveau dans Paramètres → Sources extérieures.",
  "Check the audit log for files set aside. After review, move resolved bundles out of the recovery folder.": "Consultez le journal d’audit pour identifier les fichiers mis de côté. Après vérification, déplacez les archives traitées hors du dossier de récupération.",
- "Local Git versions to review": "Versions Git locales à examiner"
+ "Current note": "Version actuelle de la note",
+ "Filing receipt": "Reçu de rangement",
+ "Local Git versions to review": "Versions Git locales à examiner",
+ "Older notes share this title. Check the original commit before choosing a destination.": "Plusieurs anciennes notes portent ce titre. Consultez le commit d’origine avant de choisir une destination.",
+ "Previous filing": "Rangement précédent",
+ "Several older notes are named “{title}”. Select all their pages together or exclude them from this undo: {paths}.": "Plusieurs anciennes notes ont pour titre « {title} ». Pour cette annulation, sélectionnez toutes leurs pages ensemble ou laissez-les toutes de côté : {paths}.",
+ "The note has changed. Compare the current note with your draft before saving.": "La note a changé. Comparez la version actuelle à votre brouillon avant d’enregistrer.",
+ "This note has left the inbox. Your draft is below. Review it and drop a new note to send a follow-up.": "Cette note a quitté l’inbox. Votre brouillon figure ci-dessous. Relisez-le, puis déposez une nouvelle note pour apporter un complément.",
+ "This note was returned to the inbox.": "Cette note a été remise dans l’inbox.",
+ "To bring back attachments of “{title}”, also select: {paths}.": "Pour récupérer les pièces jointes de « {title} », sélectionnez aussi les pages suivantes : {paths}.",
+ "Undone": "Annulé",
+ "Your draft": "Votre brouillon",
+ "Proposed merge": "Fusion proposée",
+ "Save the merged note": "Enregistrer la note fusionnée",
+ "Save my draft as shown": "Enregistrer mon brouillon tel quel",
+ "Attachment not kept": "Pièce jointe non conservée",
+ "Attachments not kept": "Pièces jointes non conservées",
+ "The agent found nothing to file in them. Git history keeps them. If one is useful, drop it again and say why.": "L’agent n’y a rien trouvé à ranger. L’historique Git les conserve. Si l’une d’elles est utile, déposez-la de nouveau en expliquant pourquoi."
 }
