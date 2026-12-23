@@ -10,6 +10,11 @@ of the target version.
 
 ## [Unreleased]
 
+## [1.19.1] - 2026-12-23
+
+With a ChatGPT subscription, the recent models reach Synaptane's tools again, and the isolation
+of the subscription CLIs is checked for every model. No migration.
+
 - The image built with the subscription CLIs moves to Claude Code 2.1.357 and Codex 0.180.0.
   Without Docker, update Codex to 0.180.0 as well: an older version may refuse the new options
   and not start (0.166.0 does).
@@ -21,6 +26,9 @@ of the target version.
   the claude.ai account are turned off explicitly in Claude Code.
 - `check-clis` checks every model of Codex's catalog instead of one, runs a script as the model
   would, and fails if Synaptane's tools cannot be called. The check takes a few seconds more.
+- Fixed: a document whose reading was stopped (past its time limit) left the images of its pages
+  in `/tmp`, which is memory in the containers. They are now deleted.
+- Fixed: on the Questions page, the count of questions touched the form above it.
 
 ## [1.19.0] - 2026-12-23
 
@@ -1463,7 +1471,8 @@ First public release.
   basis by one person. The REST API, MCP tools and configuration may still change.
 - See [Known limitations](README.md#known-limitations) in the README.
 
-[Unreleased]: https://github.com/synaptane/synaptane/compare/v1.19.0...HEAD
+[Unreleased]: https://github.com/synaptane/synaptane/compare/v1.19.1...HEAD
+[1.19.1]: https://github.com/synaptane/synaptane/compare/v1.19.0...v1.19.1
 [1.19.0]: https://github.com/synaptane/synaptane/compare/v1.18.0...v1.19.0
 [1.18.0]: https://github.com/synaptane/synaptane/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/synaptane/synaptane/compare/v1.16.1...v1.17.0
