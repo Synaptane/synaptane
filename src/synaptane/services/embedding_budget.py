@@ -87,7 +87,7 @@ def by_space(session: Session, org: UUID) -> list[tuple[str, dict[str, Decimal]]
             if key in amounts and cost:
                 amounts[key][label] = cost
     kind = func.coalesce(AuditEvent.details["kind"].astext, "index")
-    for key, category, paid in session.execute(
+    for space_id, category, paid in session.execute(
         select(AuditEvent.space_id, kind, func.sum(AuditEvent.details["cost"].astext.cast(Numeric)))
         .where(
             AuditEvent.org_id == org,
@@ -96,8 +96,8 @@ def by_space(session: Session, org: UUID) -> list[tuple[str, dict[str, Decimal]]
         )
         .group_by(AuditEvent.space_id, kind)
     ):
-        if key and key in amounts and paid:
-            amounts[key][category] = paid
+        if space_id and space_id in amounts and paid:
+            amounts[space_id][category] = paid
     return [(slug, amounts[key]) for key, slug in spaces.items() if amounts[key]]
 
 
