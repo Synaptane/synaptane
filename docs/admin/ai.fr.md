@@ -118,20 +118,33 @@ façon rien à lire (voir « Le conteneur des agents » plus bas).
 
 Cette garantie tient à des options de ligne de commande (`--tools ""` et
 `--strict-mcp-config` pour Claude Code, avec le chargement différé des outils coupé par
-`ENABLE_TOOL_SEARCH=false` ; `--disable …`, bac à sable en lecture seule et approbations
-refusées pour Codex). Une montée de version peut les renommer ou en changer le
-sens : `synaptane check-clis` le **vérifie automatiquement**, sans connexion ni appel au
-modèle, et sans réseau :
+`ENABLE_TOOL_SEARCH=false` et les connecteurs du compte claude.ai par
+`ENABLE_CLAUDEAI_MCP_SERVERS=false` ; `--disable …`, sous-agents coupés par
+`agents.enabled=false`, bac à sable en lecture seule et approbations refusées pour Codex). Une
+montée de version peut les renommer ou en changer le sens : `synaptane check-clis` le **vérifie
+automatiquement**, sans connexion ni appel au modèle, et sans réseau :
 - l'aide de Claude Code cite encore chaque option utilisée, avec le même sens ;
 - chaque fonction coupée de Codex existe encore ; toute autre fonction active par défaut doit
   figurer dans une liste d'autorisation (`cli_contract.CODEX_ALLOWED`) : une fonction
   nouvelle fait échouer le contrat tant qu'elle n'est pas classée (dans le doute, coupée) ;
 - surtout, la commande exacte d'un passage est lancée contre un **faux fournisseur local**
   (127.0.0.1, clé factice), qui note les outils que le CLI propose au modèle puis répond par
-  une erreur. Seuls ceux de Synaptane sont admis ; pour Codex s'y ajoutent la recherche
-  d'outils (limitée au serveur de Synaptane, vérifié), la lecture des ressources MCP
-  (Synaptane n'en publie pas), `request_user_input` (sans réponse en mode non interactif) et
-  `apply_patch` (refusé par le bac à sable en lecture seule ; aucune option ne le retire).
+  une erreur. Seuls ceux de Synaptane sont admis. Codex en garde quelques autres, qu'aucune
+  option ne retire et qui n'ouvrent rien : la recherche d'outils (limitée au serveur de
+  Synaptane, vérifié), la lecture des ressources MCP (Synaptane n'en publie pas), l'heure et
+  l'attente, les questions et messages à l'utilisateur (sans réponse en mode non interactif) et
+  `apply_patch` (refusé par le bac à sable en lecture seule, vérifié) ;
+- Codex ne propose pas les mêmes outils à tous les modèles : ce passage est refait pour
+  **chaque modèle de son catalogue**, et le faux fournisseur y joue le rôle du modèle. Il
+  appelle l'outil de Synaptane, qui doit répondre : un agent sans aucun outil serait isolé, mais
+  ne rangerait rien.
+
+**Les scripts de Codex.** À partir de GPT-5.6, les modèles d'OpenAI n'appellent plus les outils
+directement : ils écrivent un court script JavaScript qui les appelle, et n'ont pas d'autre
+moyen de les atteindre. Codex l'exécute dans un processus à part (`codex-code-mode-host`), où le
+script ne trouve ni fichier, ni réseau, ni processus, ni module : seulement le langage et les
+outils du passage. Le contrat en lance un avec chaque modèle, qui dresse la liste de tout ce
+qu'il atteint, puis tente d'importer des modules, d'ouvrir des adresses et d'écrire un fichier.
 
 Ce contrat tourne dans la CI à chaque construction de l'image (avec les CLI), et chaque
 lundi avant que le workflow de montée des CLI n'ouvre sa PR : s'il échoue, la PR le dit en

@@ -10,6 +10,18 @@ of the target version.
 
 ## [Unreleased]
 
+- The image built with the subscription CLIs moves to Claude Code 2.1.357 and Codex 0.180.0.
+  Without Docker, update Codex to 0.180.0 as well: an older version may refuse the new options
+  and not start (0.166.0 does).
+- Fixed: with a ChatGPT subscription, the models from GPT-5.6 on, the default one included, could
+  not reach Synaptane's tools, so tidying filed nothing. They call tools from a short script,
+  which was turned off. It is now allowed, with no file, network, process or module within its
+  reach (`docs/admin/ai.md`, Security).
+- Sub-agents, which these same models were still offered, are turned off again. The connectors of
+  the claude.ai account are turned off explicitly in Claude Code.
+- `check-clis` checks every model of Codex's catalog instead of one, runs a script as the model
+  would, and fails if Synaptane's tools cannot be called. The check takes a few seconds more.
+
 ## [1.19.0] - 2026-12-23
 
 What was reviewed, filed, found or left unanswered is now said precisely: a verification covers
