@@ -22,8 +22,8 @@
   </div>
   <button class="button button-primary">{{ _("Ask the team") }}</button>
 </form>
-{% if coverage %}<p class="muted">{{ _("Questions with an available answer · {n} of {total}", n=coverage[0], total=coverage[1]) }}</p>{% endif %}
-{% if focus %}<a href="/o/{{ space.address }}/questions">{{ _("All questions") }}</a>{% endif %}
+{% if coverage %}<p class="muted section-gap-small">{{ _("Questions with an available answer · {n} of {total}", n=coverage[0], total=coverage[1]) }}</p>{% endif %}
+{% if focus %}<p class="section-gap-small"><a href="/o/{{ space.address }}/questions">{{ _("All questions") }}</a></p>{% endif %}
 {% for entry in items %}
 {% set item = entry.item %}
 <article class="card section-gap-small" id="q-{{ item.id }}" data-state="{{ entry.state }}">
