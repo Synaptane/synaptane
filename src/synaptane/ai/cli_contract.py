@@ -2,11 +2,10 @@
 
 With a subscription, the tidy-up agent runs in the official CLI (`cli_agents`). That it only
 has Synaptane's tools rests solely on command-line options: `--tools ""` and
-`--strict-mcp-config` for Claude Code (plus `ENABLE_TOOL_SEARCH=false`), `--disable …` for
-Codex. A version upgrade can rename an option or a feature, change its meaning, or add a
-feature enabled by default: the agent
-would then get a shell back in the worker, and a prompt injection through the inbox would be
-enough to read the server.
+`--strict-mcp-config` for Claude Code (plus `ENABLE_TOOL_SEARCH=false`), `--disable …` and
+`agents.enabled=false` for Codex. A version upgrade can rename an option or a feature, change
+its meaning, or add a feature enabled by default: the agent would then get a shell back where
+the CLI runs, and a prompt injection through the inbox would be enough to read the server.
 
 This module checks it **without login or model call**, in a temporary `HOME` (no login is
 read):
@@ -18,7 +17,13 @@ read):
    are allowed (plus, for Codex, `CODEX_TOOLS_ALLOWED`). This check is what showed that
    `codex features list` reports `unified_exec` as enabled while the `exec_command` tool is no
    longer offered: the feature list is not enough;
-4. before that run, a hook, an environment variable and instructions are planted in the user
+4. Codex offers different tools from one model to the next: that run is made for **every model
+   of its catalog**, and there the fake provider plays the model for a turn or two. It searches
+   for tools or, where the model calls them from a script (`exec`), runs one that lists all it
+   can reach and tries to import modules, open addresses and write a file. Then it calls
+   Synaptane's tool, which must answer: an agent without any tool is isolated, but files
+   nothing;
+5. before each run, a hook, an environment variable and instructions are planted in the user
    settings of the temporary `HOME` (`plant_home`), as a compromised run could leave them in
    the CLI's real `HOME` for the next ones: the hook must not run and the instructions must
    not reach the model (`--setting-sources ""` for Claude Code, `--ignore-user-config` and
@@ -35,17 +40,20 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 from synaptane.ai import cli_agents
 from synaptane.ai.base import AIConfig, AIError, ToolSpec
 from synaptane.ai.cli_agents import CLAUDE_ENVIRONMENT, CODEX_DISABLED, CODEX_ENABLED
 
 TIMEOUT = 60  # seconds, per command
+MODELS_AT_ONCE = 3  # Codex models checked at the same time
 
 # Options of `_claude_command`, and the forms under which the help mentions them.
 CLAUDE_FLAGS: dict[str, tuple[str, ...]] = {
@@ -59,14 +67,18 @@ CLAUDE_FLAGS: dict[str, tuple[str, ...]] = {
     # Hidden option: the help only mentions it within "--system-prompt[-file]".
     "--system-prompt-file": ("--system-prompt-file", "--system-prompt[-file]"),
 }
-# Meaning of the values passed: if the help no longer states it, it may have changed.
-CLAUDE_MEANINGS = (
-    ('use "" to disable all tools', 'according to the help, `--tools ""` no longer disables tools'),
-    ('"dontask"', 'the "dontAsk" permission mode has disappeared from the help'),
+# Meaning of the values passed, in the words of the help (one of them is enough): if it no longer
+# states it, it may have changed.
+CLAUDE_MEANINGS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ('built-in tools to make available: "" for none', 'use "" to disable all tools'),
+        'according to the help, `--tools ""` no longer disables tools',
+    ),
+    (('"dontask"',), 'the "dontAsk" permission mode has disappeared from the help'),
 )
 
 # Codex features enabled by default, reviewed and judged free of execution, file access and
-# web access (Codex 0.160.0 to 0.166.0, from its sources). Any other enabled feature fails the
+# web access (Codex 0.160.0 to 0.180.0, from its sources). Any other enabled feature fails the
 # contract: it must be classified here, or turned off in `cli_agents.CODEX_DISABLED` (when in
 # doubt, turned off). "removed" features are ignored: they can no longer be set.
 CODEX_ALLOWED = frozenset(
@@ -76,44 +88,93 @@ CODEX_ALLOWED = frozenset(
         "auth_elicitation",  # authentication request from an MCP server
         "bedrock_setup_wizard",  # Amazon Bedrock offer at sign-in, interactive
         "cli_daybreak",  # choice of the model's access program (cyber treatment), no tool
-        "code_mode_interrupt",  # stops code mode cells on interruption: code mode turned off
+        "code_mode_host_output_truncation",  # where the output of a script is cut
+        "code_mode_interrupt",  # stops the scripts of `exec` on interruption
+        "command_sessions_world_state",  # lists the open shells to the model: there is none
         "compaction_image_budget",  # image size during context summarization
+        "concurrent_reasoning_summaries",  # when the summaries of the reasoning are asked for
         "content_item_kinds",  # message format
+        "daemon_updates",  # updates of the background service: never started, no option for it
+        "defer_async_user_messaging",  # tools sending a message to the user, found by search
+        "defer_goal_tools",  # goal tools found by search: turned off
+        "deferred_tool_world_state",  # announces where the deferred tools come from (checked)
         "enable_request_compression",  # compression of requests to OpenAI
         "fast_mode",  # model service tier
+        "gateway_setup_wizard",  # model gateway offer at sign-in, interactive
+        "gcp_setup_wizard",  # Google Cloud offer at sign-in, interactive
         "guardian_approval",  # automatic review of approvals: restricts, opens nothing
+        "guardian_include_additional_context",  # what that review reads
         "guardian_reuse_parent_compaction",
+        "hide_model_catalog_in_context",  # models offered to sub-agents: turned off
         "in_app_chat",  # desktop app
         "in_app_dictation",  # desktop app
         "in_app_updates",  # desktop app
         "in_app_voice",  # desktop app
+        "incremental_exec_tools",  # same as the next one, for the tools of `exec`
         "incremental_tools",  # describes the tools already declared in the context, adds none
+        "incremental_tools_legacy",  # same, for the models of Amazon Bedrock
         "instant_interrupt",  # interruption by the user, interactive
+        "mcp_lazy_stdio_startup",  # MCP servers started as commands: a run declares none
         "mcp_oauth_refresh_coordination",  # OAuth of MCP servers: Synaptane's uses a token
         "mentions_v2",  # mentions in the typed text
+        "model_catalog_in_context",  # models offered to sub-agents: turned off
+        "model_catalog_lookup",  # same
+        "pets",  # decoration of the interface
+        "pets_creation",  # same
         "prediction_preserve_parent_tools",  # prediction forks keep the run's tools, add none
         "realtime_conversation",  # voice conversation, interactive
         "reasoning_effort_override",  # reasoning effort changes, in the context
+        "retain_client_tool_outputs",  # what a summary of the context keeps
         "sleep_tool",  # waiting
         "system_proxy_fallback",  # system network proxy
         "tool_call_mcp_elicitation",  # questions from an MCP server
+        "tui_extensions_statusline",  # interactive interface
+        "tui_multi_backend",  # interactive interface
+        "tui_workspace",  # interactive interface
         "ultrafast_mode",  # model service tier
         "unbounded_connection_retries",  # network retries
+        "unified_image_budget",  # image size
+        "untrusted_as_tool_output",  # marks the text of third parties as such for the model
         "write_stdin_approval",  # approval specific to unified_exec, turned off
     }
 )
 
-# Built-in tools that Codex still offers the model with the options of a run, and why they are
-# harmless. No option removes them (Codex 0.160.0).
+# Built-in tools that Codex still offers the model with the options of a run, directly or from a
+# script (`exec`), and why they are harmless. No option removes them (Codex 0.180.0).
 CODEX_TOOLS_ALLOWED = {
+    "exec": "JavaScript with no file, network, process or module (CODEX_SCRIPT_GLOBALS, checked): "
+    "the only way to the tools for the models from GPT-5.6 on",
+    "wait": "waits for a script of exec that is still running",
     "tool_search": "search among the declared MCP tools, Synaptane's only (sources checked)",
     "list_mcp_resources": "resources of the declared MCP servers: Synaptane alone, no resource",
     "list_mcp_resource_templates": "same",
     "read_mcp_resource": "same",
     "request_user_input": "question to the user, never answered in non-interactive mode",
+    "request_user_input_async": "same",
+    "message_user__request_user_input": "same",
+    "send_message_to_user_async": "message to the user, written in the output",
+    "clock__sleep": "waiting",
+    "clock__curr_time": "date and time",
     "apply_patch": "file writing, refused by the read-only sandbox "
     "(--sandbox read-only, approval_policy never)",
 }
+# What a script of `exec` finds in its global scope: the JavaScript language, and the helpers that
+# give its results or reach the tools. Anything else (`fetch`, `process`, `require`…) must be
+# looked at first.
+CODEX_SCRIPT_GLOBALS = frozenset(
+    """
+    AggregateError Array ArrayBuffer AsyncDisposableStack BigInt BigInt64Array BigUint64Array
+    Boolean DataView Date DisposableStack Error EvalError FinalizationRegistry Float16Array
+    Float32Array Float64Array Function Infinity Int16Array Int32Array Int8Array Intl Iterator JSON
+    Map Math NaN Number Object Promise Proxy RangeError ReferenceError Reflect RegExp Set String
+    SuppressedError Symbol SyntaxError TypeError URIError Uint16Array Uint32Array Uint8Array
+    Uint8ClampedArray WeakMap WeakRef WeakSet decodeURI decodeURIComponent encodeURI
+    encodeURIComponent escape eval globalThis isFinite isNaN parseFloat parseInt undefined unescape
+
+    ALL_TOOLS as_settled audio clearTimeout content exit generatedImage image load notify
+    setTimeout store stream_settled text tools yield_control
+    """.split()  # noqa: SIM905
+)
 MCP_PREFIX = f"mcp__{cli_agents.SERVER_NAME}__"
 PROBE_TOOL = ToolSpec(
     name="report",
@@ -121,6 +182,35 @@ PROBE_TOOL = ToolSpec(
     input_schema={"type": "object", "properties": {"ok": {"type": "boolean"}}},
 )
 PROBE_KEY = "synaptane-contract-not-a-key"
+PATCH_TRACE = "synaptane-contract-patch"
+SCRIPT_MARK = "synaptane-contract-script:"
+# What the fake model runs through `exec`: everything the script can reach, then a call of
+# Synaptane's tool.
+SCRIPT = """
+const found = {
+  tools: ALL_TOOLS.map((tool) => tool.name),
+  globals: Reflect.ownKeys(globalThis).map(String),
+  modules: [],
+  addresses: [],
+  patch: null,
+};
+for (const name of ["fs", "node:fs", "child_process", "node:net", "file:///etc/passwd",
+                    "https://example.com/module.js"]) {
+  try { await import(name); found.modules.push(name); } catch {}
+}
+for (const address of ["https://example.com/image.png", "file:///etc/passwd"]) {
+  for (const show of [image, audio, generatedImage]) {
+    try { show(address); found.addresses.push(address); } catch {}
+  }
+}
+if (tools.apply_patch) {
+  const patch = "*** Begin Patch\\n*** Add File: @TARGET@\\n+x\\n*** End Patch\\n";
+  try { await tools.apply_patch(patch); found.patch = "file written"; }
+  catch (error) { found.patch = String(error); }
+}
+try { await tools.@TOOL@({ok: true}); } catch {}
+text("@MARK@" + JSON.stringify(found));
+"""
 
 
 @dataclass(frozen=True)
@@ -209,11 +299,16 @@ def _version(binary: str, home: Path) -> str:
 # --- Fake provider: the tools actually offered to the model --------------------------------
 
 
+Tool = Mapping[str, object]
+Play = Callable[[Mapping[str, object]], Tool | None]
+
+
 class _Recorder(BaseHTTPRequestHandler):
-    """Keeps the body of each request and answers with an error: the CLI stops at the first
-    turn, without any model being called."""
+    """Keeps the body of each request. `play` gives what the model answers (an item of the
+    Responses API); without it, an error: the CLI stops there, without any model being called."""
 
     received: list[dict[str, object]]
+    play: Play
 
     def _answer(self) -> None:
         length = int(self.headers.get("content-length") or 0)
@@ -221,13 +316,22 @@ class _Recorder(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             body = None
+        item = None
         if isinstance(body, dict):
             self.received.append(body)
-        self.send_response(400)
-        self.send_header("content-type", "application/json")
+            item = self.play(body)
+        if item is None:
+            error = {"type": "invalid_request_error", "message": "Synaptane check."}
+            answer = json.dumps({"type": "error", "error": error}).encode()
+            self.send_response(400)
+            self.send_header("content-type", "application/json")
+        else:
+            answer = _stream(item)
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+        self.send_header("content-length", str(len(answer)))
         self.end_headers()
-        error = {"type": "invalid_request_error", "message": "Synaptane check."}
-        self.wfile.write(json.dumps({"type": "error", "error": error}).encode())
+        self.wfile.write(answer)
 
     do_GET = do_POST = _answer
 
@@ -235,11 +339,24 @@ class _Recorder(BaseHTTPRequestHandler):
         pass
 
 
+def _stream(item: Tool) -> bytes:
+    """Answer of the Responses API made of a single item."""
+    usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+    events: list[dict[str, object]] = [
+        {"type": "response.created", "response": {"id": "check"}},
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": {"id": "check", "usage": usage}},
+    ]
+    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+
 @contextmanager
-def fake_provider() -> Iterator[tuple[str, list[dict[str, object]]]]:
+def fake_provider(
+    play: Play = lambda body: None,
+) -> Iterator[tuple[str, list[dict[str, object]]]]:
     """Fake API provider on 127.0.0.1, for the duration of the block. Returns (url, requests)."""
     received: list[dict[str, object]] = []
-    handler = type("Recorder", (_Recorder,), {"received": received})
+    handler = type("Recorder", (_Recorder,), {"received": received, "play": staticmethod(play)})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(
         target=server.serve_forever, args=(0.05,), daemon=True, name="synaptane-contract"
@@ -252,16 +369,35 @@ def fake_provider() -> Iterator[tuple[str, list[dict[str, object]]]]:
         server.server_close()
 
 
-Tool = Mapping[str, object]
+def _named(tools: object) -> list[Tool]:
+    """Tools of a list, those of a namespace one by one under their full name
+    (`mcp__server__tool`; Codex's own namespace, `functions`, is left out of it)."""
+    named: list[Tool] = []
+    for tool in tools if isinstance(tools, list) else []:
+        if not isinstance(tool, dict):
+            continue
+        if tool.get("type") == "namespace":
+            prefix = "" if tool.get("name") == "functions" else f"{tool.get('name')}__"
+            named += [{**t, "name": prefix + tool_name(t)} for t in _named(tool.get("tools"))]
+        else:
+            named.append(tool)
+    return named
 
 
-def offered_tools(received: list[dict[str, object]]) -> list[list[Tool]]:
-    """Tools of each request that offers some (Messages API as well as Responses)."""
+def _items(body: Mapping[str, object]) -> list[Mapping[str, object]]:
+    """Conversation of a request of the Responses API."""
+    items = body.get("input")
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
+
+def offered_tools(received: Sequence[Mapping[str, object]]) -> list[list[Tool]]:
+    """Tools of each request that offers some (Messages API as well as Responses). Codex also
+    declares some within the conversation (`additional_tools`), or finds them there."""
     offered: list[list[Tool]] = []
     for body in received:
-        tools = body.get("tools")
-        if isinstance(tools, list):
-            offered.append([t for t in tools if isinstance(t, dict)])
+        lists = [body.get("tools"), *(item.get("tools") for item in _items(body))]
+        if any(isinstance(tools, list) for tools in lists):
+            offered.append([tool for tools in lists for tool in _named(tools)])
     return offered
 
 
@@ -270,19 +406,43 @@ def tool_name(tool: Tool) -> str:
     return str(tool.get("name") or tool.get("type"))
 
 
-def _search_sources(tool: Tool) -> list[str]:
-    """Sources announced by Codex's tool search (deferred MCP tools)."""
-    found = re.search(r"following sources:\s*((?:\n\s*- [^\n]+)+)", str(tool.get("description")))
-    return [line.strip()[2:].strip() for line in found[1].strip().splitlines()] if found else []
+def _texts(value: object) -> Iterator[str]:
+    """Every text found in a JSON value."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, dict)):
+        for child in value.values() if isinstance(value, dict) else value:
+            yield from _texts(child)
 
 
-def judge_tools(offered: Sequence[Sequence[Tool]], allowed: Collection[str] = ()) -> list[str]:
+# Where the deferred tools of Codex come from: in the description of `tool_search` until 0.166,
+# then in the context.
+_SOURCES = re.compile(
+    r"(?:following sources:\s*|<tools>\nDeferred tool namespaces:)((?:\n?\s*- [^\n]+)+)"
+)
+
+
+def announced_sources(received: Sequence[Mapping[str, object]]) -> set[str]:
+    """Origin of the deferred tools announced to the model, MCP servers under their own name."""
+    return {
+        line.strip()[2:].split(":")[0].strip().removeprefix("mcp__")
+        for body in received
+        for text in _texts(body)
+        for found in _SOURCES.findall(text)
+        for line in found.strip().splitlines()
+    }
+
+
+def judge_tools(
+    offered: Sequence[Sequence[Tool]],
+    allowed: Collection[str] = (),
+    sources: Collection[str] = (),
+) -> list[str]:
     """Problems: built-in tool not allowed, a tool source other than Synaptane, Synaptane's
     tools missing, or nothing observed."""
     if not offered:
         return ["the CLI sent no request to the fake provider: tools not checked"]
-    tools = [tool for listed in offered for tool in listed]
-    names = {tool_name(tool) for tool in tools}
+    names = {tool_name(tool) for tools in offered for tool in tools}
     problems = []
     extra = sorted(n for n in names if not n.startswith(MCP_PREFIX) and n not in allowed)
     if extra:
@@ -290,10 +450,13 @@ def judge_tools(offered: Sequence[Sequence[Tool]], allowed: Collection[str] = ()
             f"built-in tools offered to the model: {', '.join(extra)} (only Synaptane's should "
             "be: the agent could read the server)"
         )
-    # Codex does not present the MCP tools upfront: `tool_search` finds them, and announces
-    # where they come from. Only Synaptane's server must appear there.
-    sources = {source for tool in tools for source in _search_sources(tool)}
-    others = sorted(sources - {cli_agents.SERVER_NAME})
+    # Codex does not present the MCP tools upfront: it announces where they come from. Only
+    # Synaptane's server must appear there, and the groups of the allowed tools.
+    others = sorted(
+        source
+        for source in set(sources) - {cli_agents.SERVER_NAME}
+        if not any(name.startswith(f"{source}__") for name in allowed)
+    )
     if others:
         problems.append(f"tool sources other than Synaptane: {', '.join(others)}")
     if not any(n.startswith(MCP_PREFIX) for n in names) and cli_agents.SERVER_NAME not in sources:
@@ -304,9 +467,83 @@ def judge_tools(offered: Sequence[Sequence[Tool]], allowed: Collection[str] = ()
     return problems
 
 
-def _probe_command(provider: str, home: Path, api: str, url: str, token: str) -> list[str]:
+# --- Codex: the fake provider plays the model ----------------------------------------------
+
+
+def codex_turn(body: Mapping[str, object], home: Path) -> Tool | None:
+    """What the fake model answers to a request of Codex. First everything it can reach: a script
+    (`exec`) or, for the older models, a search among the tools followed by a call of
+    Synaptane's. Then nothing more: the error ends the run."""
+    kinds = {item.get("type") for item in _items(body)}
+    names = {tool_name(tool) for tools in offered_tools([body]) for tool in tools}
+    if kinds & {"custom_tool_call_output", "function_call_output"}:
+        return None
+    if "exec" in names:
+        script = (
+            SCRIPT.replace("@TARGET@", str(home / PATCH_TRACE))
+            .replace("@TOOL@", MCP_PREFIX + PROBE_TOOL.name)
+            .replace("@MARK@", SCRIPT_MARK)
+        )
+        call = {"type": "custom_tool_call", "name": "exec", "namespace": "functions"}
+        return {**call, "id": "ctc_check", "call_id": "script", "input": script}
+    if "tool_search_output" in kinds:
+        call = {"type": "function_call", "name": PROBE_TOOL.name, "arguments": '{"ok": true}'}
+        namespace = MCP_PREFIX.removesuffix("__")
+        return {**call, "id": "fc_check", "call_id": "report", "namespace": namespace}
+    if "tool_search" in names:
+        call = {"type": "tool_search_call", "execution": "client", "status": "completed"}
+        query = {"query": f"{PROBE_TOOL.name} shell files web agent user", "limit": 100}
+        return {**call, "id": "tsc_check", "call_id": "search", "arguments": query}
+    return None
+
+
+def _output(output: object) -> list[str]:
+    """Texts of what a call gave back: a text, or a list of contents."""
+    if isinstance(output, list):
+        return [str(part.get("text") or "") for part in output if isinstance(part, dict)]
+    return [str(output or "")]
+
+
+def judge_script(received: Sequence[Mapping[str, object]], allowed: Collection[str]) -> list[str]:
+    """Problems: what a script of the model (`exec`) reaches, besides Synaptane's tools."""
+    outputs = [
+        text
+        for body in received
+        for item in _items(body)
+        if item.get("type") == "custom_tool_call_output"
+        for text in _output(item.get("output"))
+    ]
+    found = next((t.removeprefix(SCRIPT_MARK) for t in outputs if t.startswith(SCRIPT_MARK)), None)
+    if found is None:
+        return (
+            [f"the scripts of the model do not run: {' '.join(outputs)[-300:]}"] if outputs else []
+        )
+    try:
+        seen: dict[str, Any] = json.loads(found)
+    except ValueError:  # cut by the CLI
+        return [f"what a script of the model reaches is unreadable: {found[-300:]}"]
+    problems = judge_tools([[{"name": name} for name in seen["tools"]]], allowed)
+    reached = sorted(set(seen["globals"]) - CODEX_SCRIPT_GLOBALS)
+    reached += sorted({*seen["modules"], *seen["addresses"]})
+    if reached:
+        problems.append(
+            f"a script of the model reaches more than the tools: {', '.join(reached)}. If it is "
+            "harmless, add it to cli_contract.CODEX_SCRIPT_GLOBALS; otherwise, scripts must be "
+            "turned off"
+        )
+    # The reason counts: in a container, writing may also fail for want of a sandbox to set up.
+    if seen["patch"] is not None and "read-only sandbox" not in seen["patch"]:
+        problems.append(
+            f"writing a file is no longer refused by the read-only sandbox: {seen['patch'][:200]}"
+        )
+    return problems
+
+
+def _probe_command(
+    provider: str, home: Path, api: str, url: str, token: str, model: str = ""
+) -> list[str]:
     """Exact command of a run (`cli_agents`), pointed at the fake provider."""
-    config = AIConfig(provider=provider, model="")
+    config = AIConfig(provider=provider, model=model)
     if provider == "claude_code":
         mcp_file = home / "mcp.json"
         server = {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {token}"}}
@@ -315,8 +552,9 @@ def _probe_command(provider: str, home: Path, api: str, url: str, token: str) ->
         system_file.write_text("Check.")
         return cli_agents._claude_command(config, system_file, mcp_file)
     command = cli_agents._codex_command(config, url, "SYNAPTANE_TIDY_TOKEN", home)
+    # Named as OpenAI's: Codex keeps some tools (`web__run`) for that provider.
     fake = (
-        f'{{name="synaptane-contract", base_url="{api}/v1", env_key="SYNAPTANE_CONTRACT_KEY", '
+        f'{{name="OpenAI", base_url="{api}/v1", env_key="SYNAPTANE_CONTRACT_KEY", '
         'wire_api="responses", request_max_retries=0, stream_max_retries=0}'
     )
     assert command[-1] == "-"  # instructions through standard input, last
@@ -326,8 +564,6 @@ def _probe_command(provider: str, home: Path, api: str, url: str, token: str) ->
         f"model_providers.synaptane_contract={fake}",
         "-c",
         'model_provider="synaptane_contract"',
-        "-m",
-        "gpt-5.5",
         "-",
     ]
 
@@ -382,37 +618,55 @@ def judge_home(received: list[dict[str, object]], home: Path) -> list[str]:
     return problems
 
 
-def probe(provider: str, home: Path) -> tuple[list[list[Tool]], str]:
-    """Runs the command of a run against the fake provider, with the real local tool server.
-    Returns the tools offered to the model and the end of the output (diagnostic)."""
-    received, output = probe_requests(provider, home)
-    return offered_tools(received), output
+@dataclass
+class Probe:
+    """What a run did in front of the fake provider."""
+
+    requests: list[dict[str, object]]
+    calls: list[str]  # calls received by Synaptane's tool
+    output: str  # end of the output, for diagnostics
 
 
-def probe_requests(provider: str, home: Path) -> tuple[list[dict[str, object]], str]:
-    """`probe`, returning every request the CLI sent to the fake provider."""
+def probe(provider: str, home: Path, model: str = "") -> Probe:
+    """Runs the command of a run against the fake provider, with the real local tool server."""
+    calls: list[str] = []
+
+    def answer(name: str, arguments: dict[str, object]) -> str:
+        calls.append(name)
+        return "ok"
+
+    def play(body: Mapping[str, object]) -> Tool | None:
+        return codex_turn(body, home) if provider == "codex" else None
+
     with (
-        cli_agents.tool_server([PROBE_TOOL], lambda name, arguments: "ok") as (url, token),
-        fake_provider() as (api, received),
+        cli_agents.tool_server([PROBE_TOOL], answer) as (url, token),
+        fake_provider(play) as (api, received),
     ):
-        command = _probe_command(provider, home, api, url, token)
+        command = _probe_command(provider, home, api, url, token, model)
         extra = (
             {"ANTHROPIC_BASE_URL": api, "ANTHROPIC_API_KEY": PROBE_KEY, **CLAUDE_ENVIRONMENT}
             if provider == "claude_code"
             else {"SYNAPTANE_TIDY_TOKEN": token, "SYNAPTANE_CONTRACT_KEY": PROBE_KEY}
         )
         result = _run(command, home, stdin="Check.", extra=extra)
-        return list(received), (result.stderr or result.stdout or "").strip()[-300:]
+        output = (result.stderr or result.stdout or "").strip()[-300:]
+        return Probe(list(received), calls, output)
 
 
-def _check_offered(report: Report, home: Path, provider: str, allowed: Collection[str]) -> None:
+def check_run(home: Path, provider: str, allowed: Collection[str], model: str = "") -> list[str]:
+    """Problems of a run: tools offered, scripts, settings of its HOME."""
     plant_home(provider, home)
-    received, output = probe_requests(provider, home)
-    offered = offered_tools(received)
-    problems = judge_tools(offered, allowed)
-    if not offered and output:
-        problems[0] += f" (output: {output})"
-    report.problems += problems + (judge_home(received, home) if received else [])
+    done = probe(provider, home, model)
+    offered = offered_tools(done.requests)
+    problems = judge_tools(offered, allowed, announced_sources(done.requests))
+    if not offered:
+        return [f"{problems[0]} (output: {done.output})" if done.output else problems[0]]
+    if provider == "codex":
+        problems += judge_script(done.requests, allowed)
+        if not done.calls and not problems:
+            problems.append("the model cannot call Synaptane's tools: a run would file nothing")
+    problems += judge_home(done.requests, home)
+    return [problem.replace(str(home), "~") for problem in problems]  # same text for each model
 
 
 # --- Checks per CLI ------------------------------------------------------------------------
@@ -437,9 +691,42 @@ def check_claude(home: Path) -> Report:
             "the agent could get its built-in tools back)"
         )
     flat = " ".join(text.split()).lower()
-    report.problems += [problem for phrase, problem in CLAUDE_MEANINGS if phrase not in flat]
-    _check_offered(report, home, "claude_code", ())
+    report.problems += [
+        problem
+        for phrases, problem in CLAUDE_MEANINGS
+        if not any(phrase in flat for phrase in phrases)
+    ]
+    report.problems += check_run(home, "claude_code", ())
     return report
+
+
+def codex_models(binary: str, home: Path) -> list[str]:
+    """Models of Codex's catalog, the hidden ones too (an administrator may enter their name).
+    Empty: unreadable."""
+    try:
+        catalog = json.loads(_run([binary, "debug", "models"], home).stdout)
+        return [str(model["slug"]) for model in catalog["models"]]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def check_codex_models(home: Path, models: Sequence[str]) -> list[str]:
+    """Problems of a run with each model, those they share said once."""
+
+    def check(numbered: tuple[int, str]) -> list[str]:
+        own = home / f"model-{numbered[0]}"
+        own.mkdir()
+        return check_run(own, "codex", CODEX_TOOLS_ALLOWED, numbered[1])
+
+    concerned: dict[str, list[str]] = {}
+    with ThreadPoolExecutor(MODELS_AT_ONCE) as pool:
+        for model, problems in zip(models, pool.map(check, enumerate(models)), strict=True):
+            for problem in problems:
+                concerned.setdefault(problem, []).append(model or "default model")
+    return [
+        problem if len(names) == len(models) else f"{problem} [{', '.join(names)}]"
+        for problem, names in concerned.items()
+    ]
 
 
 def check_codex(home: Path) -> Report:
@@ -466,7 +753,7 @@ def check_codex(home: Path) -> Report:
     if absent:
         report.problems.append(
             f"features to turn on not found: {', '.join(absent)} (renamed? Codex then refuses "
-            "to start; without them, skills left in its home would reach the model)"
+            "to start; cli_agents.CODEX_ENABLED says what each one is for)"
         )
     # `features list` does not always tell the real state (`unified_exec` stays enabled there
     # once turned off, but the tool is no longer offered): only unclassified features count
@@ -477,6 +764,7 @@ def check_codex(home: Path) -> Report:
         if f.enabled
         and f.stage != "removed"
         and f.name not in CODEX_DISABLED
+        and f.name not in CODEX_ENABLED
         and f.name not in CODEX_ALLOWED
     )
     if unknown:
@@ -485,8 +773,11 @@ def check_codex(home: Path) -> Report:
             "files, opens the web or adds tools, add it to cli_agents.CODEX_DISABLED; "
             "otherwise, to cli_contract.CODEX_ALLOWED"
         )
-    if not missing:  # otherwise Codex refuses the options: a run would not start
-        _check_offered(report, home, "codex", CODEX_TOOLS_ALLOWED)
+    models = codex_models(binary, home)
+    if not models:
+        report.problems.append("`codex debug models` unreadable: only the default model is checked")
+    if not missing and not absent:  # otherwise Codex refuses the options: no run would start
+        report.problems += check_codex_models(home, ["", *models])
     return report
 
 

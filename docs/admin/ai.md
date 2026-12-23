@@ -114,20 +114,31 @@ runs in a container of its own, which has nothing to read anyway (see "The agent
 below).
 
 This guarantee rests on command-line options (`--tools ""` and `--strict-mcp-config` for
-Claude Code, with deferred tool loading switched off by `ENABLE_TOOL_SEARCH=false`;
-`--disable …`, a read-only sandbox and refused approvals for Codex). A new
-version may rename them or change their meaning: `synaptane check-clis` **checks this
-automatically**, with no login, no model call and no network:
+Claude Code, with deferred tool loading switched off by `ENABLE_TOOL_SEARCH=false` and the
+connectors of the claude.ai account by `ENABLE_CLAUDEAI_MCP_SERVERS=false`; `--disable …`,
+sub-agents switched off by `agents.enabled=false`, a read-only sandbox and refused approvals
+for Codex). A new version may rename them or change their meaning: `synaptane check-clis`
+**checks this automatically**, with no login, no model call and no network:
 - Claude Code's help still lists every option used, with the same meaning;
 - every Codex feature that is switched off still exists; any other feature on by default
   must be in an allowlist (`cli_contract.CODEX_ALLOWED`): a new feature makes the contract
   fail until it is classified (when in doubt, switched off);
 - above all, the exact command of a run is launched against a **fake local provider**
   (127.0.0.1, dummy key), which records the tools the CLI offers the model and then answers
-  with an error. Only Synaptane's tools are allowed. For Codex, the following are also
-  allowed: tool search (limited to Synaptane's server, checked), reading MCP resources
-  (Synaptane publishes none), `request_user_input` (never answered in non-interactive mode)
-  and `apply_patch` (refused by the read-only sandbox; no option removes it).
+  with an error. Only Synaptane's tools are allowed. Codex keeps a few others that no option
+  removes and that open nothing: tool search (limited to Synaptane's server, checked), reading
+  MCP resources (Synaptane publishes none), the time and waiting, questions and messages to the
+  user (never answered in non-interactive mode) and `apply_patch` (refused by the read-only
+  sandbox, checked);
+- Codex does not offer every model the same tools: that run is made again for **each model of
+  its catalog**, with the fake provider playing the model. It calls Synaptane's tool, which must
+  answer: an agent without any tool would be isolated, but would file nothing.
+
+**Codex scripts.** From GPT-5.6 on, OpenAI's models no longer call tools directly: they write a
+short JavaScript script that calls them, and have no other way to reach them. Codex runs it in a
+separate process (`codex-code-mode-host`), where the script finds no file, network, process or
+module: only the language and the tools of the run. The contract runs one with each model, which
+lists everything it can reach, then tries to import modules, open addresses and write a file.
 
 This contract runs in CI every time it builds the image (with the CLIs), and every Monday
 before the CLI upgrade workflow opens its PR: if it fails, the PR says so in its title

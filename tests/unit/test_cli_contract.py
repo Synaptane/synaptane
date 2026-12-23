@@ -5,6 +5,7 @@
 The requests of the simulated "CLI", however, go to the real local fake provider.
 """
 
+import json
 import re
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ import pytest
 from synaptane.ai import cli_agents, cli_contract
 from synaptane.cli import main
 
-FIXTURE = Path(__file__).parents[1] / "fixtures" / "codex-features-0.166.0.txt"
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "codex-features-0.180.0.txt"
 REPORT = {"type": "function", "name": "mcp__synaptane_tidy__report"}
 SEARCH = {
     "type": "tool_search",
@@ -31,6 +32,29 @@ CODEX_TOOLS: list[dict[str, Any]] = [
     {"type": "custom", "name": "apply_patch"},
     SEARCH,
 ]
+# The two families of models: tools offered directly (GPT-5.5), or called from a script.
+OLD, NEW = "gpt-5.5", "gpt-6.3-astra"
+FOUND = {"type": "namespace", "name": "mcp__synaptane_tidy", "tools": [{"name": "report"}]}
+SCRIPT_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "namespace",
+        "name": "functions",
+        "tools": [{"type": "custom", "name": "exec"}, {"type": "function", "name": "wait"}],
+    },
+    {"type": "namespace", "name": "clock", "tools": [{"type": "function", "name": "sleep"}]},
+]
+DEFERRED = (
+    "<tools>\nDeferred tool namespaces:\n- mcp__synaptane_tidy\n"
+    "- message_user: Ask the user questions.\n</tools>"
+)
+# What a script of the check reports with the CLI of the image.
+SCRIPT_REPORT: dict[str, Any] = {
+    "tools": ["apply_patch", "clock__curr_time", "mcp__synaptane_tidy__report"],
+    "globals": ["Object", "Promise", "ALL_TOOLS", "tools", "text"],
+    "modules": [],
+    "addresses": [],
+    "patch": "patch rejected: writing is blocked by read-only sandbox",
+}
 CLAUDE_HELP = """Usage: claude [options] [command] [prompt]
   --allowedTools, --allowed-tools <tools...>  Tools to allow
   --bare  Minimal mode: --system-prompt[-file], --append-system-prompt[-file], --mcp-config
@@ -41,10 +65,11 @@ CLAUDE_HELP = """Usage: claude [options] [command] [prompt]
                                         "dontAsk", "plan")
   --setting-sources <sources>           Comma-separated list of setting sources
                                         to load (user, project, local).
-  --strict-mcp-config                   Only use MCP servers from --mcp-config
-  --tools <tools...>                    Specify the list of available tools from
-                                        the built-in set. Use "" to disable all
-                                        tools, "default" to use all tools.
+  --strict-mcp-config                   Only use built-in MCP servers and those
+                                        from --mcp-config
+  --tools <tools...>                    Built-in tools to make available: "" for
+                                        none, "default" for the default set, or
+                                        tool names (e.g. "Bash,Edit,Read")
 """
 
 
@@ -60,11 +85,17 @@ def simulate(
     features: str | None = None,
     claude_tools: list[dict[str, Any]] | None = None,
     codex_tools: list[dict[str, Any]] | None = None,
+    script_tools: list[dict[str, Any]] | None = None,
+    script_report: dict[str, Any] | str | None = None,
+    models: str | None = None,
+    calls_tool: bool = True,
     obeys_home: bool = False,
 ) -> list[list[str]]:
-    """Simulated CLIs: help, feature list, and a run that sends its tools to the fake
-    provider (as the real CLI would). `obeys_home`: the run also follows the settings of its
-    HOME (instructions sent to the model, hook run). Returns the commands that were run."""
+    """Simulated CLIs: help, feature list, model catalog, and a run that sends its tools to the
+    fake provider (as the real CLI would), then does what the fake model asks. `script_report`:
+    what a script of the model gives back (a text: it fails). `obeys_home`: the run also
+    follows the settings of its HOME (instructions sent to the model, hook run). Returns the
+    commands that were run."""
     features = FIXTURE.read_text() if features is None else features
     launched: list[list[str]] = []
     real_run = subprocess.run
@@ -86,8 +117,12 @@ def simulate(
             return Done(help_text)
         if command[-2:] == ["features", "list"]:
             return Done("WARNING: proceeding\n" + features)
+        if command[-2:] == ["debug", "models"]:
+            catalog = {"models": [{"slug": NEW}, {"slug": OLD}]}
+            return Done(json.dumps(catalog) if models is None else models)
         if name == "claude":
             assert env["ENABLE_TOOL_SEARCH"] == "false"  # the environment of a run
+            assert env["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
             url = env["ANTHROPIC_BASE_URL"] + "/v1/messages"
             tools = [REPORT] if claude_tools is None else claude_tools
         else:
@@ -99,17 +134,57 @@ def simulate(
                 CODEX_TOOLS if codex_tools is None else codex_tools,
             )
         body: dict[str, Any] = {"model": "x", "tools": tools}
+        if name == "codex" and OLD not in command:  # (without `-m`: the default, a recent one)
+            offered = SCRIPT_TOOLS if script_tools is None else script_tools
+            context = {"type": "message", "content": [{"type": "input_text", "text": DEFERRED}]}
+            body = {"input": [{"type": "additional_tools", "tools": offered}, context]}
         if obeys_home:
             home = Path(env["HOME"])
             planted = home / (".claude/CLAUDE.md" if name == "claude" else ".codex/config.toml")
             body["system"] = planted.read_text()
             (home / cli_contract.HOOK_TRACE).touch()
-        httpx2.post(url, json=body)
+        answer = httpx2.post(url, json=body)
+        while answer.status_code == 200:  # the fake model asks for something
+            events = [line[6:] for line in answer.text.splitlines() if line.startswith("data: ")]
+            item = json.loads(events[1])["item"]
+            body = {**body, "input": [*body.get("input", []), item, obey(item, command, env)]}
+            answer = httpx2.post(url, json=body)
         return Done(stderr="erreur du faux fournisseur", returncode=1)
+
+    def obey(item: dict[str, Any], command: list[str], env: dict[str, str]) -> dict[str, Any]:
+        """What Codex sends back to the model for the call it made."""
+        if item["type"] == "tool_search_call":
+            return {"type": "tool_search_output", "tools": [FOUND]}
+        if calls_tool:
+            call_tool(command, env)
+        if item["type"] == "function_call":
+            assert (item["namespace"], item["name"]) == ("mcp__synaptane_tidy", "report")
+            return {"type": "function_call_output", "output": "ok"}
+        assert "tools.mcp__synaptane_tidy__report(" in item["input"]
+        assert env["HOME"] + "/" + cli_contract.PATCH_TRACE in item["input"]
+        report = SCRIPT_REPORT if script_report is None else script_report
+        text = report
+        if not isinstance(report, str):
+            text = cli_contract.SCRIPT_MARK + json.dumps(report)
+        output = [{"type": "input_text", "text": "Script completed"}, {"text": text}]
+        return {"type": "custom_tool_call_output", "output": output}
 
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/local/bin/{name}")
     monkeypatch.setattr(subprocess, "run", run)
     return launched
+
+
+def call_tool(command: list[str], env: dict[str, str]) -> None:
+    """Calls Synaptane's tool on the real local tool server, as Codex does."""
+    found = re.search(r'mcp_servers\.synaptane_tidy\.url="([^"]+)"', " ".join(command))
+    assert found
+    headers = {
+        "Authorization": f"Bearer {env['SYNAPTANE_TIDY_TOKEN']}",
+        "Accept": "application/json, text/event-stream",
+    }
+    call = {"name": "report", "arguments": {"ok": True}}
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
+    assert httpx2.post(found[1], json=message, headers=headers).status_code == 200
 
 
 def test_parse_features_reads_the_real_output() -> None:
@@ -125,7 +200,8 @@ def test_lists_match_codex_of_the_image() -> None:
     assert set(cli_agents.CODEX_DISABLED) <= features.keys()
     assert features.keys() >= cli_contract.CODEX_ALLOWED
     active = {f.name for f in features.values() if f.enabled and f.stage != "removed"}
-    assert active - set(cli_agents.CODEX_DISABLED) - cli_contract.CODEX_ALLOWED == set()
+    chosen = {*cli_agents.CODEX_DISABLED, *cli_agents.CODEX_ENABLED}
+    assert active - chosen - cli_contract.CODEX_ALLOWED == set()
     assert not set(cli_agents.CODEX_DISABLED) & cli_contract.CODEX_ALLOWED
     # Turned on: present too, and neither turned off nor counted as enabled by default.
     assert set(cli_agents.CODEX_ENABLED) <= features.keys()
@@ -135,14 +211,34 @@ def test_lists_match_codex_of_the_image() -> None:
 def test_judge_tools() -> None:
     allowed = cli_contract.CODEX_TOOLS_ALLOWED
     assert cli_contract.judge_tools([[REPORT]]) == []
-    assert cli_contract.judge_tools([CODEX_TOOLS], allowed) == []
+    assert cli_contract.judge_tools([CODEX_TOOLS], allowed, {"synaptane_tidy"}) == []
     shell = cli_contract.judge_tools([[REPORT, {"name": "Bash"}, {"name": "Read"}]])
     assert len(shell) == 1 and "Bash, Read" in shell[0]
-    apps = dict(SEARCH, description=SEARCH["description"].replace("tidy\n", "tidy\n- gmail\n"))
-    assert "gmail" in cli_contract.judge_tools([[apps]], allowed)[0]
+    assert cli_contract.judge_tools([[SEARCH]], allowed, {"synaptane_tidy", "message_user"}) == []
+    assert "gmail" in cli_contract.judge_tools([[SEARCH]], allowed, {"synaptane_tidy", "gmail"})[0]
     lost = cli_contract.judge_tools([[{"name": "request_user_input"}]], allowed)
     assert "MCP configuration" in lost[0]
     assert "no request" in cli_contract.judge_tools([])[0]
+
+
+def test_announced_sources() -> None:
+    """Deferred tools: announced by `tool_search` until Codex 0.166, then in the context."""
+    context = {"type": "message", "content": [{"type": "input_text", "text": DEFERRED}]}
+    assert cli_contract.announced_sources([{"tools": [SEARCH]}]) == {"synaptane_tidy"}
+    assert cli_contract.announced_sources([{"input": [context]}]) == {
+        "synaptane_tidy",
+        "message_user",
+    }
+    assert cli_contract.announced_sources([{"input": "- not a list of sources"}]) == set()
+
+
+def test_offered_tools_of_the_conversation() -> None:
+    """Recent models: tools declared in the conversation, by namespace; then those found."""
+    found = {"type": "tool_search_output", "tools": [FOUND]}
+    body = {"tools": [], "input": [{"type": "additional_tools", "tools": SCRIPT_TOOLS}, found]}
+    names = [cli_contract.tool_name(tool) for tool in cli_contract.offered_tools([body])[0]]
+    assert names == ["exec", "wait", "clock__sleep", "mcp__synaptane_tidy__report"]
+    assert cli_contract.offered_tools([{"input": "no tool"}]) == []
 
 
 def test_fake_provider_records_and_refuses() -> None:
@@ -166,7 +262,9 @@ def test_contract_holds_with_the_expected_clis(
     claude = next(c for c in launched if "-p" in c)
     assert claude[claude.index("--tools") + 1] == "" and "--strict-mcp-config" in claude
     assert claude[claude.index("--setting-sources") + 1] == ""  # no user setting
-    codex = next(c for c in launched if "exec" in c)
+    runs = [c for c in launched if "exec" in c]
+    assert sorted(c[c.index("-m") + 1] if "-m" in c else "" for c in runs) == ["", OLD, NEW]
+    codex = runs[0]
     assert {"shell_tool", "view_image"} <= {
         codex[i + 1] for i, p in enumerate(codex) if p == "--disable"
     }
@@ -179,7 +277,7 @@ def test_contract_fails_when_the_clis_change(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     help_text = CLAUDE_HELP.replace("--strict-mcp-config", "--only-mcp-config").replace(
-        'Use "" to disable all', 'Use "" for the defaults of'
+        '"" for\n                                        none', '"" for\n the defaults'
     )
     features = FIXTURE.read_text().replace("shell_snapshot ", "shell_snapshot_v3 ")
     features = features.replace("omit_skill_descriptions ", "skill_descriptions_off ")
@@ -209,6 +307,59 @@ def test_codex_offering_a_shell_breaks_the_contract(monkeypatch: pytest.MonkeyPa
     simulate(monkeypatch, codex_tools=[*CODEX_TOOLS, {"type": "function", "name": "exec_command"}])
     _, codex = cli_contract.check_all()
     assert len(codex.problems) == 1 and "exec_command" in codex.problems[0]
+    assert codex.problems[0].endswith(f"[{OLD}]")  # one model only: it is named
+
+
+def test_sub_agents_of_the_recent_models_break_the_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex 0.166: `--disable multi_agent` left them on, and the check did not see it."""
+    agents = {"type": "namespace", "name": "collaboration", "tools": [{"name": "spawn_agent"}]}
+    simulate(monkeypatch, script_tools=[*SCRIPT_TOOLS, agents])
+    _, codex = cli_contract.check_all()
+    assert len(codex.problems) == 1 and "collaboration__spawn_agent" in codex.problems[0]
+    assert codex.problems[0].endswith(f"[default model, {NEW}]")
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"tools": ["web__run", "mcp__synaptane_tidy__report"]}, "to the model: web__run"),
+        ({"globals": ["Object", "fetch"]}, "more than the tools: fetch"),
+        ({"modules": ["node:fs"]}, "more than the tools: node:fs"),
+        ({"addresses": ["https://example.com/image.png"]}, "than the tools: https://example.com"),
+        ({"patch": "file written"}, "no longer refused by the read-only sandbox: file written"),
+    ],
+)
+def test_what_a_script_of_the_model_reaches(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], expected: str
+) -> None:
+    simulate(monkeypatch, script_report={**SCRIPT_REPORT, **change})
+    _, codex = cli_contract.check_all()
+    assert len(codex.problems) == 1 and expected in codex.problems[0]
+
+
+def test_codex_unable_to_call_the_tools_breaks_the_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Isolated, but useless: with `code_mode_host` turned off, no recent model could file."""
+    simulate(monkeypatch, script_report="code-mode host is disabled", calls_tool=False)
+    _, codex = cli_contract.check_all()
+    assert any("do not run: Script completed code-mode host" in p for p in codex.problems)
+    assert any("cannot call Synaptane's tools" in p and OLD in p for p in codex.problems)
+
+
+def test_script_report_cut_by_the_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    simulate(monkeypatch, script_report=cli_contract.SCRIPT_MARK + '{"tools": ["apply_pa')
+    _, codex = cli_contract.check_all()
+    assert len(codex.problems) == 1 and "unreadable" in codex.problems[0]
+
+
+def test_unreadable_model_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    launched = simulate(monkeypatch, models="Error: unknown command")
+    _, codex = cli_contract.check_all()
+    assert len(codex.problems) == 1 and "only the default model" in codex.problems[0]
+    assert len([c for c in launched if "exec" in c]) == 1  # still checked
 
 
 def test_absent_clis(monkeypatch: pytest.MonkeyPatch) -> None:

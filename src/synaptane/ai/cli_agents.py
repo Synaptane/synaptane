@@ -65,7 +65,6 @@ CODEX_DISABLED = (
     "shell_snapshot",  # launches the login shell to read its environment
     "unified_exec",
     "unified_exec_tty",
-    "code_mode_host",  # execution of code written by the model
     "hooks",  # commands launched on events
     "browser_use",
     "browser_use_external",
@@ -76,7 +75,7 @@ CODEX_DISABLED = (
     "in_app_local_automation",
     "view_image",  # reads an image from disk, at a path chosen by the model
     "image_generation",
-    "multi_agent",  # sub-agents: their tools are not those of this run
+    "multi_agent",  # sub-agents of the older models (`CODEX_SETTINGS` for the others)
     "goals",  # session goal tools, useless here
     "apps",
     "plugins",
@@ -89,16 +88,33 @@ CODEX_DISABLED = (
     "worktrees",
     "daemon_auto_start",
     "plugin_discovery_prefetch",  # downloads the plugin catalog at startup
+    "external_agent_memory_import",  # memories of other agents, read from their files
+    "mcp_connection_sharing",  # MCP connections kept from one session to the next
+    "mcp_shared_repl_cwd",  # interpreters shared between sessions
+    "statsig_gates",  # behavior switched remotely by the vendor, after our checks
 )
-# Codex features turned on: the descriptions of the skills of its home (`$CODEX_HOME/skills`,
-# `~/.agents/skills`) are no longer added to the instructions. `--ignore-user-config` does not
-# leave them out, and a compromised run could leave some there for the next ones. Checked by
-# `cli_contract` (a skill planted in the HOME of the check must not reach the model).
-CODEX_ENABLED = ("omit_skill_descriptions",)
-# Claude Code: deferred tool loading ("tool search") turned off. Since 2.1.310 it keeps itself
-# active with a placeholder tool offered to the model, and it can add its own search tool: the
-# model must see Synaptane's tools only, all of them upfront. Checked by `cli_contract`.
-CLAUDE_ENVIRONMENT = {"ENABLE_TOOL_SEARCH": "false"}
+# Codex features turned on:
+# - `omit_skill_descriptions`: the descriptions of the skills of its home
+#   (`$CODEX_HOME/skills`, `~/.agents/skills`) are no longer added to the instructions.
+#   `--ignore-user-config` does not leave them out, and a compromised run could leave some
+#   there for the next ones. Checked by `cli_contract` (a skill planted in the HOME of the
+#   check must not reach the model);
+# - `code_mode_host`: the models from GPT-5.6 on no longer call tools directly: they write a
+#   short JavaScript, run by `codex-code-mode-host`, which calls them. Without it they cannot
+#   reach Synaptane's tools at all. That script gets an isolate with no file, network, process
+#   or module, only the tools of the run: `cli_contract` runs one, for every model, to check it.
+CODEX_ENABLED = ("omit_skill_descriptions", "code_mode_host")
+# Codex settings of each run. Sub-agents: `--disable multi_agent` no longer turns them off for
+# the models from GPT-5.6 on (`spawn_agent` was offered to the model), this does for all.
+CODEX_SETTINGS = ("agents.enabled=false",)
+# Claude Code. ENABLE_TOOL_SEARCH: deferred tool loading ("tool search") turned off. Since
+# 2.1.310 it keeps itself active with a placeholder tool offered to the model, and it can add its
+# own search tool: the model must see Synaptane's tools only, all of them upfront. Checked by
+# `cli_contract`.
+# ENABLE_CLAUDEAI_MCP_SERVERS: the connectors (mail, files…) of the subscription's claude.ai
+# account are never loaded. `--strict-mcp-config` and `--allowedTools` already keep them out;
+# the check, which has no login, cannot see them: this says it outright.
+CLAUDE_ENVIRONMENT = {"ENABLE_TOOL_SEARCH": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
 # Claude Code: no setting source. Its login (`~/.claude/.credentials.json`, `~/.claude.json`) is
 # not a setting and is still read. Checked by `cli_contract` (a hook and instructions planted in
 # the HOME of the check must have no effect).
@@ -375,6 +391,8 @@ def _codex_command(config: AIConfig, url: str, token_env: str, workdir: Path) ->
         "-c",
         f'mcp_servers.{SERVER_NAME}.default_tools_approval_mode="approve"',
     ]
+    for setting in CODEX_SETTINGS:
+        command += ["-c", setting]
     for feature in CODEX_DISABLED:
         command += ["--disable", feature]
     for feature in CODEX_ENABLED:

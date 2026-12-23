@@ -40,9 +40,12 @@ def test_codex_command_disables_shell_and_web(
     disabled = {command[i + 1] for i, part in enumerate(command) if part == "--disable"}
     assert {"shell_tool", "unified_exec", "browser_use", "computer_use"} <= disabled
     assert 'web_search="disabled"' in command and "--ignore-user-config" in command
-    # Skill descriptions of its home left out (a compromised run could have left some).
+    # Skill descriptions of its home left out (a compromised run could have left some); the
+    # scripts through which the recent models call Synaptane's tools.
     enabled = {command[i + 1] for i, part in enumerate(command) if part == "--enable"}
-    assert enabled == {"omit_skill_descriptions"}
+    assert enabled == {"omit_skill_descriptions", "code_mode_host"}
+    # Sub-agents: `--disable multi_agent` is not enough for the recent models.
+    assert command[command.index("agents.enabled=false") - 1] == "-c"
     assert command[command.index("-m") + 1] == "gpt-5.6"
     assert "TOKEN_ENV" in " ".join(command) and "Bearer" not in " ".join(command)
 
@@ -233,7 +236,7 @@ def test_codex_disables_every_tool_that_reaches_the_server(
     monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
     command = cli_agents._codex_command(CODEX, "http://127.0.0.1:1/mcp", "TOKEN_ENV", tmp_path)
     disabled = {command[i + 1] for i, part in enumerate(command) if part == "--disable"}
-    risky = {"unified_exec_tty", "shell_snapshot", "code_mode_host", "hooks", "view_image"}
+    risky = {"unified_exec_tty", "shell_snapshot", "statsig_gates", "hooks", "view_image"}
     assert risky | {"multi_agent", "skill_mcp_dependency_install"} <= disabled
 
 
