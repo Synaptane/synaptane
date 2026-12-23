@@ -156,15 +156,20 @@ def test_ocr_stops_at_the_document_deadline(
 def test_a_stuck_child_is_killed_with_its_tesseract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pid_file = tmp_path / "tesseract.pid"
+    pid_file, page_file = tmp_path / "tesseract.pid", tmp_path / "page"
     fake_tesseract(
         tmp_path,
         monkeypatch,
-        f"import os, time\nopen({str(pid_file)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n",
+        "import os, sys, time\n"
+        f"open({str(page_file)!r}, 'w').write(sys.argv[1])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n",
     )
     monkeypatch.setattr(extract, "KILL_MARGIN", -3)  # the worker only waits 2 s out of 5
     with pytest.raises(ExtractionFailed, match="timed out"):
         run_isolated("pdf", ".pdf", blank_pdf(600), languages="fra", ocr_images=True, timeout=5)
+    # Killed, it cannot delete the image of the page: the worker does.
+    page = Path(page_file.read_text())
+    assert page.name == "page-0.png" and not page.parent.exists()
     pid = int(pid_file.read_text())
     for _ in range(50):
         try:
