@@ -522,7 +522,8 @@ def run_isolated(
         process = subprocess.Popen(
             command,
             cwd=scratch,
-            env=_child_env(),
+            # Its temporary files go with this folder: killed, the child cannot delete them.
+            env={**_child_env(), "TMPDIR": scratch},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
